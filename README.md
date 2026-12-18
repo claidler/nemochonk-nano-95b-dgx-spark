@@ -73,6 +73,10 @@ Raw JSON logs are included in [`benchmarks/`](benchmarks/).
 | Lowering A8 GEMM crossover (`GEMM_MIN_T=5`) or raising (`17`) | `+2.93 ms` slower at `T=8` (`min=5`), `-5.5 tok/s` at `B=16` (`min=17`) | **Rejected** (keep `tokens > 8`) |
 | Fused 1-CTA `moe_route_and_group_decode` | `+0.16 ms` slower on `T=4` verify vs PDL-overlapped separate kernels | **Rejected** |
 | NVFP4 draft `lm_head` at `rows > 4` (`B=8, 16`) | `-6.8 tok/s` at `B=8` and `-12.4 tok/s` at `B=16` vs MXFP8 Tensor Cores | **Rejected** (guard NVFP4 draft head to `rows <= 4`) |
+| MSE-clipped NVFP4 on **target** `lm_head` (`CHONKENGINE_NVFP4_LM_HEAD=1`) | Verify dropped `-0.83 ms`, but MTP acceptance crashed `89.6% → 64.6%` (`204.1 → 161.3 tok/s`, `-21%`) from logit drift across 248K vocab | **Rejected** (keep target `lm_head` exact MXFP8) |
+| PDL first-chunk weight preload (`pre_w`) in `mxfp8_gemv` / `nvfp4_gemv` | Extra live registers crossed GB10's 64-reg SM occupancy cliff (`B=8` dropped `282.8 → 266.8 tok/s`, `B=4` `219.9 → 209.6`) | **Rejected** |
+| Fused `moe.gate + moe.down_proj` BF16 GEMV (`T=2..4`, bit-exact) | Dead-even on live HTTP (`111.79` vs `111.76`, `219.18` vs `219.68`, `281.71` vs `281.79`) — confirms DRAM-bandwidth wall | **Rejected** (not worth extra code complexity) |
+| `nvfp4_gemv` `RowsPerWarp=2` at `T=3,4` | `+0.23 ms` slower on `T=4` verify | **Rejected** (keep `RowsPerWarp=1`) |
 | `CHONKENGINE_L2_HINTS=1` (CUDA 13.0) | Flat (`15.27` vs `15.32 ms`), known ptxas bugs before CUDA 13.4 | **Rejected** |
 
 ---

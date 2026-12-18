@@ -21,5 +21,5 @@ stop_local() {
 }
 
 stop_local
-ssh -o BatchMode=yes "$WORKER_HOST" "if [ -f '$LOG_DIR/rank1.pid' ]; then pid=\$(cat '$LOG_DIR/rank1.pid'); kill -TERM \$pid 2>/dev/null || true; sleep 1; kill -KILL \$pid 2>/dev/null || true; rm -f '$LOG_DIR/rank1.pid'; fi; pkill -x chonkengine-serve 2>/dev/null || true" 2>/dev/null || true
+ssh -n -o BatchMode=yes "$WORKER_HOST" "if [ -f '$LOG_DIR/rank1.pid' ]; then pid=\$(cat '$LOG_DIR/rank1.pid'); kill -TERM \$pid 2>/dev/null || true; sleep 1; kill -KILL \$pid 2>/dev/null || true; rm -f '$LOG_DIR/rank1.pid'; fi; pkill -x chonkengine-serve 2>/dev/null || true" 2>/dev/null || true
 echo "Stopped chonkengine-serve on both Sparks"
