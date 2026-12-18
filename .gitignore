@@ -1,0 +1,7 @@
+logs/
+chonkengine-dual-sparks/
+__pycache__/
+*.pyc
+.api_key
+*.nsys-rep
+*.sqlite

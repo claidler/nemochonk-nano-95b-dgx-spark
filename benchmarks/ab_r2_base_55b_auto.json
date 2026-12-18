@@ -1,0 +1,87 @@
+{
+  "label": "r2_base_55b_auto",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 461.8,
+      "decode_tps": 76.06,
+      "total_s": 10.56
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 105.1,
+      "decode_tps": 110.24,
+      "total_s": 7.07
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 153.7,
+      "decode_tps": 71.8,
+      "total_s": 10.85
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 106.3,
+      "decode_tps": 90.06,
+      "total_s": 8.63
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 106.1,
+      "decode_tps": 109.06,
+      "total_s": 7.15
+    }
+  ],
+  "quality": {
+    "score": "4/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": false,
+        "head": ""
+      }
+    }
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 11.11,
+    "agg_tps": 184.41,
+    "per_user_tps": 46.1
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 1419.1,
+    "prefill_tps": 2749.0,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 86.03,
+    "greedy_max_avg_tps": 99.56,
+    "batch4_agg_tps": 184.41,
+    "prefill_tps": 2749.0,
+    "needle_ok": true,
+    "quality": "4/5"
+  }
+}

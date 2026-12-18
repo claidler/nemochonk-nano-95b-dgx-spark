@@ -1,0 +1,87 @@
+{
+  "label": "baseline_mtp3_fp8_x925",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 123.0,
+      "decode_tps": 71.26,
+      "total_s": 10.9
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 123.8,
+      "decode_tps": 87.6,
+      "total_s": 8.89
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 129.8,
+      "decode_tps": 54.33,
+      "total_s": 14.27
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 121.9,
+      "decode_tps": 79.9,
+      "total_s": 9.73
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 122.1,
+      "decode_tps": 90.56,
+      "total_s": 8.6
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** works by briefly aligning all the lock\u2019s pins at the shear line, allowing the cylinde"
+      }
+    }
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 23.24,
+    "agg_tps": 88.11,
+    "per_user_tps": 22.03
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 2146.0,
+    "prefill_tps": 1817.8,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 71.06,
+    "greedy_max_avg_tps": 85.23,
+    "batch4_agg_tps": 88.11,
+    "prefill_tps": 1817.8,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}

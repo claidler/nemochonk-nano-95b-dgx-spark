@@ -1,0 +1,654 @@
+diff --git a/src/kernels/common/mx_mma.cuh b/src/kernels/common/mx_mma.cuh
+index 8669251..e5fffb0 100644
+--- a/src/kernels/common/mx_mma.cuh
++++ b/src/kernels/common/mx_mma.cuh
+@@ -53,6 +53,23 @@ __device__ __forceinline__ std::uint8_t amax_to_ue8m0_e4m3(float amax, float& in
+     return static_cast<std::uint8_t>(e8);
+ }
+ 
++
++// Round FP32 value to nearest-even OCP E2M1FN nibble (values: 0, 0.5, 1, 1.5, 2, 3, 4, 6).
++__device__ __forceinline__ std::uint8_t f32_to_e2m1_nibble(float v) {
++    const std::uint8_t sign = (v < 0.0f) ? 8u : 0u;
++    const float a           = fabsf(v);
++    std::uint8_t mag;
++    if (a <= 0.25f)      mag = 0u;
++    else if (a < 0.75f)  mag = 1u;
++    else if (a <= 1.25f) mag = 2u;
++    else if (a < 1.75f)  mag = 3u;
++    else if (a <= 2.5f)  mag = 4u;
++    else if (a < 3.5f)   mag = 5u;
++    else if (a <= 5.0f)  mag = 6u;
++    else                 mag = 7u;
++    return static_cast<std::uint8_t>(sign | mag);
++}
++
+ // Decode 2 E4M3FN bytes packed in u16 to FP16x2 (native single instruction on sm_120a/sm_121a).
+ __device__ __forceinline__ std::uint32_t f16x2_from_e4m3x2(std::uint16_t v) {
+     std::uint32_t r;
+diff --git a/src/kernels/linear/linear.h b/src/kernels/linear/linear.h
+index c63d35b..1306782 100644
+--- a/src/kernels/linear/linear.h
++++ b/src/kernels/linear/linear.h
+@@ -126,4 +126,20 @@ void quantize_bf16_to_mxfp8_auto(const __nv_bfloat16* src, std::int32_t n, std::
+                                  std::uint8_t* codes_out, std::uint8_t* scales_out,
+                                  cudaStream_t stream);
+ 
++
++struct Nvfp4Weight {
++    const std::uint8_t* codes  = nullptr;  // [n][k/2] packed E2M1x2 (low nibble = even col)
++    const std::uint8_t* scales = nullptr;  // [n][k/16] FP8 E4M3FN block-16 scales
++    const float* row_scales    = nullptr;  // [n] FP32 per-row global scale
++    std::int32_t n             = 0;
++    std::int32_t k             = 0;
++};
++
++void linear_nvfp4(const __nv_bfloat16* x, std::int32_t tokens, const Nvfp4Weight& weight,
++                  const LinearEpilogueParams& epilogue, cudaStream_t stream);
++
++void quantize_bf16_to_nvfp4_auto(const __nv_bfloat16* src, std::int32_t n, std::int32_t k,
++                                 std::uint8_t* codes_out, std::uint8_t* scales_out,
++                                 float* row_scales_out, cudaStream_t stream);
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/mxfp8_kernels.cu b/src/kernels/linear/mxfp8_kernels.cu
+index 038c64f..9e4bda3 100644
+--- a/src/kernels/linear/mxfp8_kernels.cu
++++ b/src/kernels/linear/mxfp8_kernels.cu
+@@ -524,6 +524,202 @@ void dispatch_mxfp8_kind(const __nv_bfloat16* x, std::int32_t tokens, const Mxfp
+     launch_mxfp8_gemm(a_codes, a_scales, tokens, w, output, stream);
+ }
+ 
++
++// -----------------------------------------------------------------------------
++// 4. Bandwidth-saturated NVFP4 (block-16 FP8 E4M3 + per-row FP32 + E2M1) A16 GEMV
++//    for lossless MTP draft lm_head (227 MB vs 415 MB MXFP8 = 45.3% less DRAM reads,
++//    with ~8x finer scale resolution than block-32 UE8M0 MXFP4!).
++//    Streams x per 8-elem group from L1 (zero register spill at T=4..8!).
++// -----------------------------------------------------------------------------
++template <int Tokens, int RowsPerWarp, int RowWarps, class Output, bool FullTokens>
++__global__ __launch_bounds__(RowWarps * 32) void nvfp4_gemv_kernel(
++    const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ codes,
++    const std::uint8_t* __restrict__ scales, const float* __restrict__ row_scales,
++    std::int32_t n, std::int32_t k, std::int32_t live_tokens, Output output) {
++    if constexpr (FullTokens) live_tokens = Tokens;
++
++    const int warp     = static_cast<int>(threadIdx.x) >> 5;
++    const int lane     = static_cast<int>(threadIdx.x) & 31;
++    const int row_base = (static_cast<int>(blockIdx.x) * RowWarps + warp) * RowsPerWarp;
++    if (detail::head_tile_inactive(output, row_base, RowsPerWarp)) return;
++
++    pdl_wait();
++    pdl_trigger();
++    x = pdl_coherent(x);
++
++    const std::int32_t k_pairs   = k >> 5;  // number of 32-elem pairs (= two block-16s)
++    const std::int32_t s_stride  = k >> 4;  // block-16 scale bytes per row
++    const std::int32_t row_bytes = k >> 1;  // packed E2M1 bytes per row
++    const std::uint64_t pol      = l2::policy<l2::Evict::first>();
++
++    float acc[RowsPerWarp][Tokens];
++#pragma unroll
++    for (int r = 0; r < RowsPerWarp; ++r) {
++#pragma unroll
++        for (int t = 0; t < Tokens; ++t) acc[r][t] = 0.0f;
++    }
++
++    // 32 lanes x 16 bytes (32 E2M1 nibbles = 2 block-16 sub-blocks) = 512 contiguous bytes/warp!
++    for (std::int32_t kb = lane; kb < k_pairs; kb += 32) {
++        const std::int64_t k_off = static_cast<std::int64_t>(kb) * 32;
++
++        // Preload x into registers ONLY when Tokens <= 2 (16-32 regs, zero spill);
++        // for Tokens >= 4 stream 8-BF16 chunks per sub-group directly from L1!
++        uint4 x_small[(Tokens <= 2) ? Tokens : 1][4];
++        if constexpr (Tokens <= 2) {
++#pragma unroll
++            for (int t = 0; t < Tokens; ++t) {
++                if (FullTokens || t < live_tokens) {
++                    const __nv_bfloat16* xp = x + static_cast<std::int64_t>(t) * k + k_off;
++                    x_small[t][0] = *reinterpret_cast<const uint4*>(xp + 0);
++                    x_small[t][1] = *reinterpret_cast<const uint4*>(xp + 8);
++                    x_small[t][2] = *reinterpret_cast<const uint4*>(xp + 16);
++                    x_small[t][3] = *reinterpret_cast<const uint4*>(xp + 24);
++                }
++            }
++        }
++
++#pragma unroll
++        for (int r = 0; r < RowsPerWarp; ++r) {
++            const std::int32_t row = row_base + r;
++            if (row >= n) continue;
++
++            const std::uint16_t s16 = *reinterpret_cast<const std::uint16_t*>(
++                scales + static_cast<std::int64_t>(row) * s_stride + kb * 2);
++            const std::uint32_t sf16 = mx::f16x2_from_e4m3x2(s16);
++            const float2 sc          = __half22float2(*reinterpret_cast<const __half2*>(&sf16));
++
++            const std::uint8_t* wp = codes + static_cast<std::int64_t>(row) * row_bytes + static_cast<std::int64_t>(kb) * 16;
++            uint4 w_raw;
++            if constexpr (l2::hinted<l2::Evict::first>) {
++                asm volatile(
++                    "ld.global.nc.L1::no_allocate.L2::cache_hint.L2::256B.v4.u32 {%0,%1,%2,%3}, [%4], %5;"
++                    : "=r"(w_raw.x), "=r"(w_raw.y), "=r"(w_raw.z), "=r"(w_raw.w)
++                    : "l"(wp), "l"(pol));
++            } else {
++                asm volatile(
++                    "ld.global.nc.L1::no_allocate.L2::256B.v4.u32 {%0,%1,%2,%3}, [%4];"
++                    : "=r"(w_raw.x), "=r"(w_raw.y), "=r"(w_raw.z), "=r"(w_raw.w)
++                    : "l"(wp));
++            }
++            const std::uint32_t ww[4] = {w_raw.x, w_raw.y, w_raw.z, w_raw.w};
++
++            float bdot0[Tokens], bdot1[Tokens];
++#pragma unroll
++            for (int t = 0; t < Tokens; ++t) { bdot0[t] = 0.0f; bdot1[t] = 0.0f; }
++
++            // Sub-block 0 (elements 0..15, scale sc.x)
++#pragma unroll
++            for (int g = 0; g < 2; ++g) {
++                std::uint32_t f16x2[4];
++                mx::f16x2_from_e2m1x8(ww[g], f16x2);
++                float2 wf[4];
++#pragma unroll
++                for (int j = 0; j < 4; ++j) wf[j] = __half22float2(*reinterpret_cast<const __half2*>(&f16x2[j]));
++#pragma unroll
++                for (int t = 0; t < Tokens; ++t) {
++                    if (FullTokens || t < live_tokens) {
++                        uint4 xv;
++                        if constexpr (Tokens <= 2) {
++                            xv = x_small[t][g];
++                        } else {
++                            xv = __ldg(reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * k + k_off + g * 8));
++                        }
++                        const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xv);
++#pragma unroll
++                        for (int j = 0; j < 4; ++j) {
++                            const float2 xf = __bfloat1622float2(x2[j]);
++                            bdot0[t]        = fmaf(xf.x, wf[j].x, fmaf(xf.y, wf[j].y, bdot0[t]));
++                        }
++                    }
++                }
++            }
++
++            // Sub-block 1 (elements 16..31, scale sc.y)
++#pragma unroll
++            for (int g = 2; g < 4; ++g) {
++                std::uint32_t f16x2[4];
++                mx::f16x2_from_e2m1x8(ww[g], f16x2);
++                float2 wf[4];
++#pragma unroll
++                for (int j = 0; j < 4; ++j) wf[j] = __half22float2(*reinterpret_cast<const __half2*>(&f16x2[j]));
++#pragma unroll
++                for (int t = 0; t < Tokens; ++t) {
++                    if (FullTokens || t < live_tokens) {
++                        uint4 xv;
++                        if constexpr (Tokens <= 2) {
++                            xv = x_small[t][g];
++                        } else {
++                            xv = __ldg(reinterpret_cast<const uint4*>(x + static_cast<std::int64_t>(t) * k + k_off + g * 8));
++                        }
++                        const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xv);
++#pragma unroll
++                        for (int j = 0; j < 4; ++j) {
++                            const float2 xf = __bfloat1622float2(x2[j]);
++                            bdot1[t]        = fmaf(xf.x, wf[j].x, fmaf(xf.y, wf[j].y, bdot1[t]));
++                        }
++                    }
++                }
++            }
++
++#pragma unroll
++            for (int t = 0; t < Tokens; ++t) {
++                if (FullTokens || t < live_tokens) {
++                    acc[r][t] = fmaf(bdot1[t], sc.y, fmaf(bdot0[t], sc.x, acc[r][t]));
++                }
++            }
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < RowsPerWarp; ++r) {
++        const std::int32_t row = row_base + r;
++        if (row >= n) continue;
++        const float rsc = row_scales[row];
++#pragma unroll
++        for (int t = 0; t < Tokens; ++t) {
++            if (FullTokens || t < live_tokens) {
++                const float total = warp_sum(acc[r][t]);
++                if (lane == 0) output.store(row, t, total * rsc);
++            }
++        }
++    }
++}
++
++template <int Tokens, int RowsPerWarp, class Output>
++void launch_nvfp4_gemv_cfg(const __nv_bfloat16* x, std::int32_t tokens, const Nvfp4Weight& w,
++                           Output output, cudaStream_t stream) {
++    constexpr int kRowWarps = 8;
++    const int blocks        = div_up(w.n, kRowWarps * RowsPerWarp);
++    if (tokens == Tokens) {
++        CUDA_CHECK(pdl_launch(nvfp4_gemv_kernel<Tokens, RowsPerWarp, kRowWarps, Output, true>,
++                              dim3(blocks), dim3(kRowWarps * 32), 0, stream, x, w.codes, w.scales,
++                              w.row_scales, w.n, w.k, Tokens, output));
++    } else {
++        CUDA_CHECK(pdl_launch(nvfp4_gemv_kernel<Tokens, RowsPerWarp, kRowWarps, Output, false>,
++                              dim3(blocks), dim3(kRowWarps * 32), 0, stream, x, w.codes, w.scales,
++                              w.row_scales, w.n, w.k, tokens, output));
++    }
++}
++
++template <class Output>
++void dispatch_nvfp4_gemv(const __nv_bfloat16* x, std::int32_t tokens, const Nvfp4Weight& w,
++                         Output output, cudaStream_t stream) {
++    if (tokens == 1)      launch_nvfp4_gemv_cfg<1, 2>(x, tokens, w, output, stream);
++    else if (tokens == 2) launch_nvfp4_gemv_cfg<2, 2>(x, tokens, w, output, stream);
++    else if (tokens <= 4) launch_nvfp4_gemv_cfg<4, 1>(x, tokens, w, output, stream);
++    else if (tokens <= 8) launch_nvfp4_gemv_cfg<8, 1>(x, tokens, w, output, stream);
++    else {
++        // Chunk in slices of 8 if larger batch ever hits draft lm_head
++        for (std::int32_t off = 0; off < tokens; off += 8) {
++            const std::int32_t sub = (tokens - off < 8) ? (tokens - off) : 8;
++            Output sub_out         = output;
++            sub_out.data += static_cast<std::int64_t>(off) * sub_out.ld;
++            dispatch_nvfp4_gemv(x + static_cast<std::int64_t>(off) * w.k, sub, w, sub_out, stream);
++        }
++    }
++}
++
+ }  // namespace
+ 
+ std::size_t linear_mxfp8_workspace_bytes(std::int32_t k, std::int32_t max_tokens) {
+@@ -604,4 +800,20 @@ void linear_mxfp8_prequantized(const std::uint8_t* a_codes, const std::uint8_t*
+     throw std::invalid_argument("linear_mxfp8_prequantized: unknown epilogue");
+ }
+ 
++
++void linear_nvfp4(const __nv_bfloat16* x, std::int32_t tokens, const Nvfp4Weight& weight,
++                  const LinearEpilogueParams& epilogue, cudaStream_t stream) {
++    if (tokens <= 0) return;
++    if ((weight.k & 31) != 0) throw std::invalid_argument("linear_nvfp4: k must be multiple of 32");
++    if (epilogue.kind == LinearEpilogue::StoreF32) {
++        dispatch_nvfp4_gemv(x, tokens, weight, detail::EpilogueTraits<LinearEpilogue::StoreF32>::make(epilogue, weight.n), stream);
++        return;
++    }
++    if (epilogue.kind == LinearEpilogue::StoreBf16) {
++        dispatch_nvfp4_gemv(x, tokens, weight, detail::EpilogueTraits<LinearEpilogue::StoreBf16>::make(epilogue, weight.n), stream);
++        return;
++    }
++    throw std::invalid_argument("linear_nvfp4: unsupported epilogue");
++}
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/quantize.cu b/src/kernels/linear/quantize.cu
+index 7360487..0f8305f 100644
+--- a/src/kernels/linear/quantize.cu
++++ b/src/kernels/linear/quantize.cu
+@@ -90,6 +90,93 @@ __global__ __launch_bounds__(256) void quantize_auto_mxfp8_kernel(
+     }
+ }
+ 
++
++// 1 CTA (256 threads = 8 warps) per row: computes exact per-row FP32 global scale + block-16 FP8 E4M3 scales + E2M1 codes.
++__global__ __launch_bounds__(256) void quantize_auto_nvfp4_kernel(
++    const __nv_bfloat16* __restrict__ src, std::int32_t n, std::int32_t k,
++    std::uint8_t* __restrict__ codes_out, std::uint8_t* __restrict__ scales_out,
++    float* __restrict__ row_scales_out) {
++    const std::int32_t row = static_cast<std::int32_t>(blockIdx.x);
++    if (row >= n) return;
++    const int tid  = static_cast<int>(threadIdx.x);
++    const int lane = tid & 31;
++    const int warp = tid >> 5;
++
++    const __nv_bfloat16* row_ptr = src + static_cast<std::int64_t>(row) * k;
++
++    // Pass 1: exact row absmax across all K elements (vectorized uint4 = 8 BF16/load).
++    float rmax = 0.0f;
++    for (std::int32_t c = tid * 8; c < k; c += 256 * 8) {
++        const uint4 raw             = *reinterpret_cast<const uint4*>(row_ptr + c);
++        const __nv_bfloat162* pairs = reinterpret_cast<const __nv_bfloat162*>(&raw);
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const float2 f = __bfloat1622float2(pairs[i]);
++            rmax           = fmaxf(rmax, fmaxf(fabsf(f.x), fabsf(f.y)));
++        }
++    }
++    for (int off = 16; off > 0; off >>= 1) {
++        rmax = fmaxf(rmax, __shfl_xor_sync(0xffffffffu, rmax, off));
++    }
++    __shared__ float s_wmax[8];
++    if (lane == 0) s_wmax[warp] = rmax;
++    __syncthreads();
++    if (tid == 0) {
++        float gmax = 0.0f;
++#pragma unroll
++        for (int w = 0; w < 8; ++w) gmax = fmaxf(gmax, s_wmax[w]);
++        // Scale factor so max block scale (blk_amax / 6) / row_scale <= 448.0 (full E4M3 range!)
++        const float rscale = (gmax > 0.0f) ? (gmax / (448.0f * 6.0f)) : 1.0f;
++        s_wmax[0]           = rscale;
++        row_scales_out[row] = rscale;
++    }
++    __syncthreads();
++    const float row_scale = s_wmax[0];
++    const float inv_rscale = 1.0f / row_scale;
++
++    // Pass 2: block-16 quantization (2 adjacent threads = 1 block of 16 elements, 8 BF16 each).
++    const std::int32_t blocks_per_row = k >> 4;
++    const int sub                     = tid & 1;
++    std::uint8_t* row_codes           = codes_out + static_cast<std::int64_t>(row) * (k >> 1);
++    std::uint8_t* row_scales          = scales_out + static_cast<std::int64_t>(row) * blocks_per_row;
++
++    for (std::int32_t blk = (tid >> 1); blk < blocks_per_row; blk += 128) {
++        const std::int32_t c        = blk * 16 + sub * 8;
++        const uint4 raw             = *reinterpret_cast<const uint4*>(row_ptr + c);
++        const __nv_bfloat162* pairs = reinterpret_cast<const __nv_bfloat162*>(&raw);
++
++        float vals[8];
++        float bmax = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const float2 f  = __bfloat1622float2(pairs[i]);
++            vals[2 * i]     = f.x;
++            vals[2 * i + 1] = f.y;
++            bmax            = fmaxf(bmax, fmaxf(fabsf(f.x), fabsf(f.y)));
++        }
++        bmax = fmaxf(bmax, __shfl_xor_sync(0xffffffffu, bmax, 1));
++
++        const float s_raw     = fminf((bmax * (1.0f / 6.0f)) * inv_rscale, 448.0f);
++        const std::uint8_t s8 = static_cast<std::uint8_t>(__nv_cvt_float_to_fp8(s_raw, __NV_SATFINITE, __NV_E4M3));
++        const std::uint32_t f2 = mx::f16x2_from_e4m3x2(static_cast<std::uint16_t>(s8));
++        const float s_dec      = __half22float2(*reinterpret_cast<const __half2*>(&f2)).x;
++        const float inv_eff    = (s_dec > 0.0f) ? (1.0f / (s_dec * row_scale)) : 0.0f;
++
++        std::uint8_t packed4[4];
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const std::uint8_t lo = mx::f32_to_e2m1_nibble(vals[2 * i] * inv_eff);
++            const std::uint8_t hi = mx::f32_to_e2m1_nibble(vals[2 * i + 1] * inv_eff);
++            packed4[i]            = static_cast<std::uint8_t>(lo | (hi << 4));
++        }
++        *reinterpret_cast<std::uint32_t*>(row_codes + (c >> 1)) =
++            *reinterpret_cast<const std::uint32_t*>(packed4);
++        if (sub == 0) {
++            row_scales[blk] = s8;
++        }
++    }
++}
++
+ }  // namespace
+ 
+ void quantize_bf16_with_qscale_to_mxfp8(const __nv_bfloat16* src, const float* qscale_f32,
+@@ -116,4 +203,15 @@ void quantize_bf16_to_mxfp8_auto(const __nv_bfloat16* src, std::int32_t n, std::
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
++
++void quantize_bf16_to_nvfp4_auto(const __nv_bfloat16* src, std::int32_t n, std::int32_t k,
++                                 std::uint8_t* codes_out, std::uint8_t* scales_out,
++                                 float* row_scales_out, cudaStream_t stream) {
++    if (n <= 0 || k <= 0) return;
++    if ((k & 31) != 0) throw std::invalid_argument("quantize_bf16_to_nvfp4_auto: k % 32 != 0");
++    quantize_auto_nvfp4_kernel<<<static_cast<unsigned int>(n), 256, 0, stream>>>(
++        src, n, k, codes_out, scales_out, row_scales_out);
++    CUDA_CHECK(cudaGetLastError());
++}
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index 7f30ab5..4740103 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -211,7 +211,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
+                      mtp_btable_dev_, max_keys, /*batched=*/false, 1, commit_count, nullptr, 0, s,
+                      /*cache_only=*/false, /*last_row_only=*/true);
+     const __nv_bfloat16* last_h = ws.mtp_hid;
+-    fwd.lm_head(last_h, 1, ws.logits, s);
++    fwd.mtp_lm_head(last_h, 1, ws.logits, s);
+     if (depth > 1) {
+         CUDA_CHECK(cudaMemcpyAsync(mtp_prev_h_dev_, last_h, kHidden * sizeof(__nv_bfloat16),
+                                    cudaMemcpyDeviceToDevice, s));
+@@ -235,7 +235,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
+     for (int32_t d = 1; d < depth; ++d) {
+         fwd.run_mtp_step(&mtp_drafts_dev_[d - 1], mtp_prev_h_dev_, &mtp_in_dev_->dpos[d], 1,
+                          mtp_btable_dev_, max_keys, /*batched=*/false, 1, 1, nullptr, 0, s);
+-        fwd.lm_head(ws.mtp_hid, 1, ws.logits, s);
++        fwd.mtp_lm_head(ws.mtp_hid, 1, ws.logits, s);
+         if (d + 1 < depth) {
+             CUDA_CHECK(cudaMemcpyAsync(mtp_prev_h_dev_, ws.mtp_hid, kHidden * sizeof(__nv_bfloat16),
+                                        cudaMemcpyDeviceToDevice, s));
+@@ -369,7 +369,7 @@ void BatchStepRunner::enqueue_mtp_batch_graph(int32_t B_bucket, int32_t nt_w, in
+     fwd.run_mtp_step(mtp_batch_in_dev_->term_toks, mtp_prev_h_dev_, mtp_batch_in_dev_->dpos[0],
+                      B_bucket, nullptr, max_keys, /*batched=*/true, B_bucket, 1, mtp_btable_dev_,
+                      max_pages, s);
+-    fwd.lm_head(ws.mtp_hid, B_bucket, ws.logits, s);
++    fwd.mtp_lm_head(ws.mtp_hid, B_bucket, ws.logits, s);
+     if (depth > 1) {
+         CUDA_CHECK(cudaMemcpyAsync(mtp_prev_h_dev_, ws.mtp_hid,
+                                    static_cast<std::size_t>(B_bucket) * kHidden * sizeof(__nv_bfloat16),
+@@ -393,7 +393,7 @@ void BatchStepRunner::enqueue_mtp_batch_graph(int32_t B_bucket, int32_t nt_w, in
+         fwd.run_mtp_step(mtp_drafts_dev_ + static_cast<std::size_t>(d - 1) * B_bucket,
+                          mtp_prev_h_dev_, mtp_batch_in_dev_->dpos[d], B_bucket, nullptr, max_keys,
+                          /*batched=*/true, B_bucket, 1, mtp_btable_dev_, max_pages, s);
+-        fwd.lm_head(ws.mtp_hid, B_bucket, ws.logits, s);
++        fwd.mtp_lm_head(ws.mtp_hid, B_bucket, ws.logits, s);
+         if (d + 1 < depth) {
+             CUDA_CHECK(cudaMemcpyAsync(
+                 mtp_prev_h_dev_, ws.mtp_hid,
+diff --git a/src/model/forward.cpp b/src/model/forward.cpp
+index 3829e7c..4657b72 100644
+--- a/src/model/forward.cpp
++++ b/src/model/forward.cpp
+@@ -527,6 +527,17 @@ void Forward::lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* log
+     dense(hidden, rows, ctx_.weights->lm_head(), k::linear_store_f32(logits, tiles), s);
+ }
+ 
++void Forward::mtp_lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits,
++                          cudaStream_t s) {
++    if (rows <= 0) return;
++    const auto& fp4 = ctx_.weights->mtp_lm_head();
++    if (fp4.codes != nullptr && rows <= 4) {
++        k::linear_nvfp4(hidden, rows, fp4, k::linear_store_f32(logits), s);
++    } else {
++        lm_head(hidden, rows, logits, s);
++    }
++}
++
+ void Forward::run_mtp_step(const std::int32_t* tokens, const __nv_bfloat16* prev_hidden,
+                            const std::int32_t* positions, std::int32_t T,
+                            const std::int32_t* block_table, std::int32_t max_keys, bool batched,
+diff --git a/src/model/forward.h b/src/model/forward.h
+index f864359..dc22a0b 100644
+--- a/src/model/forward.h
++++ b/src/model/forward.h
+@@ -87,6 +87,7 @@ public:
+     // Project `rows` BF16 hidden vectors [rows][3072] through lm_head -> FP32 logits [rows][V/tp].
+     void lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits, cudaStream_t s,
+                  const kernels::HeadTiles* tiles = nullptr);
++    void mtp_lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits, cudaStream_t s);
+ 
+     // Run one built-in MTP step (mtp_layers.0):
+     //   tokens [T] + prev_hidden [T][3072] at `positions` -> post-mtp_norm hidden in ws.mtp_hid.
+diff --git a/src/model/weights.cpp b/src/model/weights.cpp
+index b99efcc..c264a67 100644
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cstdlib>
+ #include <cstring>
+ #include <stdexcept>
+ #include <string>
+@@ -133,6 +134,16 @@ struct Bump {
+         return w;
+     }
+ 
++    k::Nvfp4Weight alloc_nvfp4(std::int32_t n, std::int32_t k) {
++        k::Nvfp4Weight w{};
++        w.codes      = alloc<std::uint8_t>(static_cast<std::size_t>(n) * (k >> 1));
++        w.scales     = alloc<std::uint8_t>(static_cast<std::size_t>(n) * (k >> 4));
++        w.row_scales = alloc<float>(static_cast<std::size_t>(n));
++        w.n          = n;
++        w.k          = k;
++        return w;
++    }
++
+     k::Mxfp4Experts alloc_experts(std::int32_t inter) {
+         k::Mxfp4Experts e;
+         e.inter_dim = inter;
+@@ -452,6 +463,8 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     const bool use_mxfp8_scaled = !options.dense_bf16;
+     const bool use_mxfp8_gdp    = !options.dense_bf16 && options.fp8_gdp;
+     const bool use_mxfp8_head   = !options.dense_bf16 && options.fp8_lm_head;
++    const char* nvfp4_env       = std::getenv("CHONKENGINE_NVFP4_DRAFT_HEAD");
++    const bool use_nvfp4_draft  = use_mxfp8_head && !(nvfp4_env && nvfp4_env[0] == '0');
+     const bool has_mtp          = options.load_mtp && model.contains("mtp_linear.weight");
+ 
+     ModelWeights w;
+@@ -463,6 +476,7 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+         w.readout_logit_ = bd.alloc_f32(kStreams);
+         w.final_norm_    = bd.alloc_f32(kHidden);
+         w.lm_head_       = bd.alloc_dense(kVocab / tp, kHidden, use_mxfp8_head);
++        if (has_mtp && use_nvfp4_draft) w.mtp_lm_head_ = bd.alloc_nvfp4(kVocab / tp, kHidden);
+ 
+         for (int b = 0; b < kLayers; ++b) {
+             BlockWeights& L = w.layers_[static_cast<std::size_t>(b)];
+@@ -586,6 +600,14 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+         stg.ensure(static_cast<std::size_t>(v_local) * kHidden);
+         read_bf16_slice(model, "output.weight", r * v_local, v_local, 0, kHidden, stg.host_bf16.data());
+         upload_dense_mat(stg.host_bf16.data(), nullptr, w.lm_head_, stg, stream, w.stats_);
++        if (w.mtp_lm_head_.codes != nullptr) {
++            k::quantize_bf16_to_nvfp4_auto(static_cast<const __nv_bfloat16*>(stg.bf16_buf.p),
++                                           w.mtp_lm_head_.n, w.mtp_lm_head_.k,
++                                           const_cast<std::uint8_t*>(w.mtp_lm_head_.codes),
++                                           const_cast<std::uint8_t*>(w.mtp_lm_head_.scales),
++                                           const_cast<float*>(w.mtp_lm_head_.row_scales), stream);
++            CUDA_CHECK(cudaStreamSynchronize(stream));
++        }
+     }
+ 
+     // All 40 decoder blocks.
+diff --git a/src/model/weights.h b/src/model/weights.h
+index 5bbdf01..b4c12f2 100644
+--- a/src/model/weights.h
++++ b/src/model/weights.h
+@@ -148,6 +148,7 @@ public:
+     [[nodiscard]] const F32Weight& readout_logit() const noexcept { return readout_logit_; }
+     [[nodiscard]] const F32Weight& final_norm() const noexcept { return final_norm_; }
+     [[nodiscard]] const DenseWeight& lm_head() const noexcept { return lm_head_; }
++    [[nodiscard]] const kernels::Nvfp4Weight& mtp_lm_head() const noexcept { return mtp_lm_head_; }
+     [[nodiscard]] const MtpWeights& mtp() const noexcept { return mtp_; }
+     [[nodiscard]] const EmbeddingTable& embedding() const noexcept { return embedding_; }
+     [[nodiscard]] bool has_mtp() const noexcept { return mtp_.loaded; }
+@@ -171,6 +172,7 @@ private:
+     F32Weight readout_logit_;
+     F32Weight final_norm_;
+     DenseWeight lm_head_;
++    kernels::Nvfp4Weight mtp_lm_head_{};
+     MtpWeights mtp_;
+     EmbeddingTable embedding_;
+     int tp_size_ = 1;
+diff --git a/tests/test_superkernels.cu b/tests/test_superkernels.cu
+index 69c8cd0..83ec05e 100644
+--- a/tests/test_superkernels.cu
++++ b/tests/test_superkernels.cu
+@@ -1024,6 +1024,91 @@ void bench_dsa(cudaStream_t stream) {
+     bench_dsa_shape(stream, dims::kMaxPos, 1, 4);
+ }
+ 
++
++void test_nvfp4_linear(cudaStream_t stream) {
++    constexpr int N = 1024, K = 3072;
++    std::mt19937 rng(42);
++    std::normal_distribution<float> dist(0.0f, 0.5f);
++    std::vector<__nv_bfloat16> h_w(static_cast<std::size_t>(N) * K);
++    for (auto& v : h_w) v = f2bf(dist(rng));
++
++    DeviceBuffer d_w(h_w.size() * 2), d_codes(static_cast<std::size_t>(N) * (K / 2)),
++        d_scales(static_cast<std::size_t>(N) * (K / 16)), d_rscales(static_cast<std::size_t>(N) * 4);
++    CUDA_CHECK(cudaMemcpy(d_w.p, h_w.data(), d_w.bytes, cudaMemcpyHostToDevice));
++    quantize_bf16_to_nvfp4_auto(static_cast<const __nv_bfloat16*>(d_w.p), N, K,
++                                static_cast<std::uint8_t*>(d_codes.p),
++                                static_cast<std::uint8_t*>(d_scales.p),
++                                static_cast<float*>(d_rscales.p), stream);
++    CUDA_CHECK(cudaStreamSynchronize(stream));
++    std::vector<std::uint8_t> h_codes(d_codes.bytes), h_scales(d_scales.bytes);
++    std::vector<float> h_rscales(N);
++    CUDA_CHECK(cudaMemcpy(h_codes.data(), d_codes.p, d_codes.bytes, cudaMemcpyDeviceToHost));
++    CUDA_CHECK(cudaMemcpy(h_scales.data(), d_scales.p, d_scales.bytes, cudaMemcpyDeviceToHost));
++    CUDA_CHECK(cudaMemcpy(h_rscales.data(), d_rscales.p, d_rscales.bytes, cudaMemcpyDeviceToHost));
++
++    // Exact host dequantization of NVFP4 to verify GEMV kernel matches dequant bit-closely.
++    static constexpr float kE2M1[16] = {0.f, 0.5f, 1.f, 1.5f, 2.f, 3.f, 4.f, 6.f,
++                                        -0.f, -0.5f, -1.f, -1.5f, -2.f, -3.f, -4.f, -6.f};
++    auto e4m3_to_f32 = [](std::uint8_t b) -> float {
++        const int s = (b >> 7) & 1;
++        const int e = (b >> 3) & 15;
++        const int m = b & 7;
++        float v = (e == 0) ? std::ldexp(static_cast<float>(m), -9)
++                           : std::ldexp(1.0f + m / 8.0f, e - 7);
++        return s ? -v : v;
++    };
++    std::vector<float> h_w_deq(static_cast<std::size_t>(N) * K);
++    for (int n = 0; n < N; ++n) {
++        for (int c = 0; c < K; ++c) {
++            const std::uint8_t byte = h_codes[static_cast<std::size_t>(n) * (K / 2) + (c >> 1)];
++            const std::uint8_t nib  = (c & 1) ? (byte >> 4) : (byte & 0xF);
++            const float bs          = e4m3_to_f32(h_scales[static_cast<std::size_t>(n) * (K / 16) + (c >> 4)]);
++            h_w_deq[static_cast<std::size_t>(n) * K + c] = kE2M1[nib] * bs * h_rscales[n];
++        }
++    }
++
++    Nvfp4Weight w{static_cast<const std::uint8_t*>(d_codes.p),
++                  static_cast<const std::uint8_t*>(d_scales.p),
++                  static_cast<const float*>(d_rscales.p), N, K};
++
++    for (int T : {1, 2, 4, 8}) {
++        std::vector<__nv_bfloat16> h_x(static_cast<std::size_t>(T) * K);
++        for (auto& v : h_x) v = f2bf(dist(rng));
++        DeviceBuffer d_x(h_x.size() * 2), d_out(static_cast<std::size_t>(T) * N * 4);
++        CUDA_CHECK(cudaMemcpy(d_x.p, h_x.data(), d_x.bytes, cudaMemcpyHostToDevice));
++        linear_nvfp4(static_cast<const __nv_bfloat16*>(d_x.p), T, w,
++                     linear_store_f32(static_cast<float*>(d_out.p)), stream);
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++        std::vector<float> got(static_cast<std::size_t>(T) * N);
++        CUDA_CHECK(cudaMemcpy(got.data(), d_out.p, d_out.bytes, cudaMemcpyDeviceToHost));
++
++        double err2 = 0.0, ref2 = 0.0, deq_err2 = 0.0;
++        for (int t = 0; t < T; ++t) {
++            for (int n = 0; n < N; ++n) {
++                double ref = 0.0, ref_deq = 0.0;
++                for (int c = 0; c < K; ++c) {
++                    const double xv = static_cast<double>(bf2f(h_x[t * K + c]));
++                    ref     += xv * static_cast<double>(bf2f(h_w[n * K + c]));
++                    ref_deq += xv * static_cast<double>(h_w_deq[n * K + c]);
++                }
++                double diff = static_cast<double>(got[t * N + n]) - ref;
++                double ddiff = static_cast<double>(got[t * N + n]) - ref_deq;
++                err2 += diff * diff;
++                deq_err2 += ddiff * ddiff;
++                ref2 += ref * ref;
++            }
++        }
++        const double rel_l2 = std::sqrt(err2 / ref2);
++        const double deq_rel = std::sqrt(deq_err2 / ref2);
++        std::cout << "[nvfp4_linear] T=" << T << " quant_rel_l2=" << rel_l2
++                  << " kernel_vs_deq=" << deq_rel << "\n";
++        CHECK(deq_rel < 1e-4, "NVFP4 kernel mismatch vs exact dequant!");
++        CHECK(rel_l2 < 0.11, "NVFP4 quant rel_l2 too high");
++    }
++    std::cout << "[PASS] test_nvfp4_linear\n";
++}
++
++
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -1044,6 +1129,7 @@ int main(int argc, char** argv) {
+         test_native_mx_mma(stream);
+         test_wide_res(stream);
+         test_mxfp8_linear(stream);
++        test_nvfp4_linear(stream);
+         test_mxfp4_moe(stream);
+         test_gdp_parity(stream);
+     }

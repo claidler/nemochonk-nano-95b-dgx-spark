@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Launch NemoChonk-Nano-95B-A7B (Uncensored or Official) on 2x NVIDIA DGX Spark
+# using chonkengine-dual-sparks (TP=2 over dual-rail 200GbE ConnectX-7 RoCEv2)
+# with 100% lossless NVFP4 MTP draft lm_head (default ON).
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+BIN="${BIN:-$DIR/chonkengine-dual-sparks/build/apps/chonkengine-serve}"
+MODEL_DIR="${MODEL_DIR:-$HOME/models/OpenUncensored-NemoChonk-Nano-95B-A7B-Uncensored}"
+MODEL_ID="${MODEL_ID:-nemochonk-nano-95b-a7b-uncensored}"
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8000}"
+CTX="${CTX:-1048576}"
+PREFILL_CHUNK="${PREFILL_CHUNK:-2048}"
+CKPT_INTERVAL="${CKPT_INTERVAL:-2048}"
+MAX_RUNNING="${MAX_RUNNING:-32}"
+SPEC="${SPEC:-auto}"
+MTP_DRAFTS="${MTP_DRAFTS:-3}"
+FP8_GDP="${FP8_GDP:-1}"
+FP8_LM_HEAD="${FP8_LM_HEAD:-1}"
+NO_VISION="${NO_VISION:-0}"
+NVFP4_DRAFT_HEAD="${CHONKENGINE_NVFP4_DRAFT_HEAD:-1}"
+TP_MASTER="${TP_MASTER:-192.168.100.1}"
+TP_PORT="${TP_PORT:-29550}"
+TP_RAIL_A="${TP_RAIL_A:-rocep1s0f0}"
+TP_RAIL_B="${TP_RAIL_B:-roceP2p1s0f0}"
+TP_GID="${TP_GID:-3}"
+IFACE_A="${IFACE_A:-enp1s0f0np0}"
+IFACE_B="${IFACE_B:-enP2p1s0f0np0}"
+WORKER_HOST="${WORKER_HOST:-192.168.100.3}"
+CPUSET="${CPUSET:-5-9,15-19}"
+API_KEY="${API_KEY:-}"
+LOG_DIR="$DIR/logs"
+
+mkdir -p "$LOG_DIR"
+
+# Ensure jumbo frames (MTU 9000) on dual-rail 200GbE ConnectX-7 RoCEv2 links
+sudo -n ip link set dev "$IFACE_A" mtu 9000 2>/dev/null || true
+sudo -n ip link set dev "$IFACE_B" mtu 9000 2>/dev/null || true
+ssh -n -o BatchMode=yes "$WORKER_HOST" "sudo -n ip link set dev '$IFACE_A' mtu 9000 2>/dev/null || true; sudo -n ip link set dev '$IFACE_B' mtu 9000 2>/dev/null || true" || true
+
+# Stop any prior instance first
+"$DIR/stop.sh" >/dev/null 2>&1 || true
+
+ENV_ARGS=(
+  env
+  "CHONKENGINE_NVFP4_DRAFT_HEAD=$NVFP4_DRAFT_HEAD"
+)
+
+COMMON_ARGS=(
+  --model-dir "$MODEL_DIR"
+  --ctx "$CTX"
+  --prefill-chunk "$PREFILL_CHUNK"
+  --checkpoint-interval "$CKPT_INTERVAL"
+  --max-running "$MAX_RUNNING"
+  --spec "$SPEC"
+  --mtp-drafts "$MTP_DRAFTS"
+  --tp-size 2
+  --tp-master "$TP_MASTER"
+  --tp-port "$TP_PORT"
+  --tp-rail-a "$TP_RAIL_A"
+  --tp-rail-b "$TP_RAIL_B"
+  --tp-gid "$TP_GID"
+)
+[ "$FP8_GDP" = "1" ] && COMMON_ARGS+=(--fp8-gdp)
+[ "$FP8_LM_HEAD" = "1" ] && COMMON_ARGS+=(--fp8-lm-head)
+[ "$NO_VISION" = "1" ] && COMMON_ARGS+=(--no-vision)
+
+RANK0_ARGS=(
+  "${COMMON_ARGS[@]}"
+  --tp-rank 0
+  --model-id "$MODEL_ID"
+  --host "$HOST"
+  --port "$PORT"
+  --cors
+)
+[ -n "$API_KEY" ] && RANK0_ARGS+=(--api-key "$API_KEY")
+
+RANK1_ARGS=(
+  "${COMMON_ARGS[@]}"
+  --tp-rank 1
+)
+
+TASKSET_PREFIX=()
+[ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
+
+echo "Starting rank 0 on $(hostname) (port $PORT, model $MODEL_ID, nvfp4_draft=$NVFP4_DRAFT_HEAD, spec=$SPEC/$MTP_DRAFTS)..."
+nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
+echo $! > "$LOG_DIR/rank0.pid"
+
+echo "Starting rank 1 on $WORKER_HOST..."
+printf -v Q_CMD '%q ' "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK1_ARGS[@]}"
+ssh -n -o BatchMode=yes "$WORKER_HOST" "mkdir -p '$LOG_DIR' && (nohup $Q_CMD >'$LOG_DIR/rank1.log' 2>&1 </dev/null & echo \$! > '$LOG_DIR/rank1.pid') >/dev/null 2>&1"
+
+echo "Waiting for http://127.0.0.1:$PORT/health ..."
+for i in $(seq 1 120); do
+  if curl -sf "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; then
+    echo "READY in ${i}s: http://$(hostname -I | awk '{print $1}'):$PORT/v1 (model=$MODEL_ID)"
+    exit 0
+  fi
+  if ! kill -0 "$(cat "$LOG_DIR/rank0.pid")" 2>/dev/null; then
+    echo "ERROR: rank 0 exited prematurely. Tail of $LOG_DIR/rank0.log:" >&2
+    tail -n 40 "$LOG_DIR/rank0.log" >&2
+    exit 1
+  fi
+  sleep 1
+done
+
+echo "ERROR: timed out waiting for /health" >&2
+tail -n 40 "$LOG_DIR/rank0.log" >&2
+exit 1

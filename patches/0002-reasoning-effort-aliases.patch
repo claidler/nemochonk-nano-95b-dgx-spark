@@ -1,0 +1,16 @@
+diff --git a/src/text/chat_template.cpp b/src/text/chat_template.cpp
+index 6ed9c61..f6c7220 100644
+--- a/src/text/chat_template.cpp
++++ b/src/text/chat_template.cpp
+@@ -173,7 +173,10 @@ std::string resolve_mistral5_reasoning_effort(const std::optional<ReasoningEffor
+         return tokenizer.default_reasoning_effort().empty() ? "high"
+                                                             : tokenizer.default_reasoning_effort();
+     }
+-    const std::string_view name = reasoning_effort_name(*effort);
++    std::string_view name = reasoning_effort_name(*effort);
++    if (name == "xhigh") name = "max";
++    else if (name == "medium") name = "high";
++    else if (name == "minimal" || name == "off" || name == "none") name = "low";
+     const auto& valid           = tokenizer.valid_reasoning_efforts();
+     if (std::find(valid.begin(), valid.end(), name) != valid.end()) {
+         return std::string(name);
