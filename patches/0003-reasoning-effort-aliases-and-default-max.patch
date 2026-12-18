@@ -1,0 +1,32 @@
+diff --git a/src/text/chat_template.cpp b/src/text/chat_template.cpp
+index 6ed9c61..1ce7796 100644
+--- a/src/text/chat_template.cpp
++++ b/src/text/chat_template.cpp
+@@ -5,6 +5,7 @@
+ #include <nlohmann/json.hpp>
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <chrono>
+ #include <stdexcept>
+ #include <string>
+@@ -170,10 +171,17 @@ std::string dump_python_json(std::string_view raw_json) {
+ std::string resolve_mistral5_reasoning_effort(const std::optional<ReasoningEffort>& effort,
+                                               const Tokenizer& tokenizer) {
+     if (!effort.has_value()) {
+-        return tokenizer.default_reasoning_effort().empty() ? "high"
++        if (const char* env_def = std::getenv("CHONKENGINE_DEFAULT_REASONING_EFFORT");
++            env_def && *env_def) {
++            return std::string(env_def);
++        }
++        return tokenizer.default_reasoning_effort().empty() ? "max"
+                                                             : tokenizer.default_reasoning_effort();
+     }
+-    const std::string_view name = reasoning_effort_name(*effort);
++    std::string_view name = reasoning_effort_name(*effort);
++    if (name == "xhigh") name = "max";
++    else if (name == "medium") name = "high";
++    else if (name == "minimal" || name == "off" || name == "none") name = "low";
+     const auto& valid           = tokenizer.valid_reasoning_efforts();
+     if (std::find(valid.begin(), valid.end(), name) != valid.end()) {
+         return std::string(name);

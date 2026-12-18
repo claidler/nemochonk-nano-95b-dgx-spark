@@ -1,0 +1,94 @@
+{
+  "label": "r4_dyn_std_t16_nb4",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 523.9,
+      "decode_tps": 105.17,
+      "total_s": 7.83
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 95.5,
+      "decode_tps": 146.32,
+      "total_s": 5.34
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 101.6,
+      "decode_tps": 96.71,
+      "total_s": 8.04
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 98.6,
+      "decode_tps": 109.65,
+      "total_s": 7.1
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 100.6,
+      "decode_tps": 138.03,
+      "total_s": 5.66
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** opens a pin-tumbler lock by briefly aligning the pins at the **shear line**\u2014the bound"
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 11.0,
+    "agg_tps": 279.31,
+    "per_user_tps": 34.91
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 9.34,
+    "agg_tps": 219.23,
+    "per_user_tps": 54.81
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 1406.9,
+    "prefill_tps": 2772.8,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 116.07,
+    "greedy_max_avg_tps": 123.84,
+    "batch4_agg_tps": 219.23,
+    "batch8_agg_tps": 279.31,
+    "prefill_tps": 2772.8,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}

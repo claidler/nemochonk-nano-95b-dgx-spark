@@ -1,0 +1,94 @@
+{
+  "label": "r4_nvfp4_gdp_sh_t8",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 517.1,
+      "decode_tps": 101.07,
+      "total_s": 8.12
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 95.3,
+      "decode_tps": 140.21,
+      "total_s": 5.57
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 102.0,
+      "decode_tps": 94.26,
+      "total_s": 8.25
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 99.0,
+      "decode_tps": 109.78,
+      "total_s": 7.09
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 101.0,
+      "decode_tps": 138.2,
+      "total_s": 5.66
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** opens a pin-tumbler lock by briefly aligning the pins at the **shear line**\u2014the bound"
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 10.86,
+    "agg_tps": 282.8,
+    "per_user_tps": 35.35
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 9.78,
+    "agg_tps": 209.46,
+    "per_user_tps": 52.37
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 1409.4,
+    "prefill_tps": 2767.9,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 111.85,
+    "greedy_max_avg_tps": 123.99,
+    "batch4_agg_tps": 209.46,
+    "batch8_agg_tps": 282.8,
+    "prefill_tps": 2767.9,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}

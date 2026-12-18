@@ -9,7 +9,7 @@ import urllib.request
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else 'http://127.0.0.1:8000'
 LABEL = sys.argv[2] if len(sys.argv) > 2 else 'run'
-MODEL = 'nemochonk-nano-95b-a7b-uncensored'
+MODEL = sys.argv[3] if len(sys.argv) > 3 else 'mistral-5-nano'
 
 def call_stream(messages, max_tokens=512, effort='max', temp=1.0, top_p=1.0, min_p=0.005, seed=42, tools=None):
     payload = {

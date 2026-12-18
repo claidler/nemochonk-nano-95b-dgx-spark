@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Launch NemoChonk-Nano-95B-A7B (Uncensored or Official) on 2x NVIDIA DGX Spark
+# Launch Mistral 5 Nano (NemoChonk-Nano-95B-A7B Uncensored or Official) on 2x NVIDIA DGX Spark
 # using chonkengine-dual-sparks (TP=2 over dual-rail 200GbE ConnectX-7 RoCEv2)
-# with 100% lossless NVFP4 MTP draft lm_head (default ON).
+# with MSE-clipped NVFP4 (GDP + Shared Experts + MTP draft), T<=32 MoE/WideRes concurrency,
+# dynamic per-request MTP depth, auto-nomtp at B>=4, and default max thinking.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN="${BIN:-$DIR/chonkengine-dual-sparks/build/apps/chonkengine-serve}"
 MODEL_DIR="${MODEL_DIR:-$HOME/models/OpenUncensored-NemoChonk-Nano-95B-A7B-Uncensored}"
-MODEL_ID="${MODEL_ID:-nemochonk-nano-95b-a7b-uncensored}"
+MODEL_ID="${MODEL_ID:-mistral-5-nano}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8000}"
 CTX="${CTX:-1048576}"
@@ -19,7 +20,15 @@ MTP_DRAFTS="${MTP_DRAFTS:-3}"
 FP8_GDP="${FP8_GDP:-1}"
 FP8_LM_HEAD="${FP8_LM_HEAD:-1}"
 NO_VISION="${NO_VISION:-0}"
+DEFAULT_REASONING_EFFORT="${CHONKENGINE_DEFAULT_REASONING_EFFORT:-max}"
 NVFP4_DRAFT_HEAD="${CHONKENGINE_NVFP4_DRAFT_HEAD:-1}"
+NVFP4_MTP_LAYER="${CHONKENGINE_NVFP4_MTP_LAYER:-1}"
+NVFP4_GDP="${CHONKENGINE_NVFP4_GDP:-1}"
+NVFP4_SHARED="${CHONKENGINE_NVFP4_SHARED:-1}"
+NVFP4_TRUNK_MAX_T="${CHONKENGINE_NVFP4_TRUNK_MAX_T:-8}"
+MOE_DECODE_MAX_T="${CHONKENGINE_MOE_DECODE_MAX_T:-32}"
+AUTO_DYNAMIC_MTP="${CHONKENGINE_AUTO_DYNAMIC_MTP:-1}"
+AUTO_NOMTP_MIN_B="${CHONKENGINE_AUTO_NOMTP_MIN_B:-4}"
 TP_MASTER="${TP_MASTER:-192.168.100.1}"
 TP_PORT="${TP_PORT:-29550}"
 TP_RAIL_A="${TP_RAIL_A:-rocep1s0f0}"
@@ -44,7 +53,15 @@ ssh -n -o BatchMode=yes "$WORKER_HOST" "sudo -n ip link set dev '$IFACE_A' mtu 9
 
 ENV_ARGS=(
   env
+  "CHONKENGINE_DEFAULT_REASONING_EFFORT=$DEFAULT_REASONING_EFFORT"
   "CHONKENGINE_NVFP4_DRAFT_HEAD=$NVFP4_DRAFT_HEAD"
+  "CHONKENGINE_NVFP4_MTP_LAYER=$NVFP4_MTP_LAYER"
+  "CHONKENGINE_NVFP4_GDP=$NVFP4_GDP"
+  "CHONKENGINE_NVFP4_SHARED=$NVFP4_SHARED"
+  "CHONKENGINE_NVFP4_TRUNK_MAX_T=$NVFP4_TRUNK_MAX_T"
+  "CHONKENGINE_MOE_DECODE_MAX_T=$MOE_DECODE_MAX_T"
+  "CHONKENGINE_AUTO_DYNAMIC_MTP=$AUTO_DYNAMIC_MTP"
+  "CHONKENGINE_AUTO_NOMTP_MIN_B=$AUTO_NOMTP_MIN_B"
 )
 
 COMMON_ARGS=(
@@ -84,7 +101,7 @@ RANK1_ARGS=(
 TASKSET_PREFIX=()
 [ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model $MODEL_ID, nvfp4_draft=$NVFP4_DRAFT_HEAD, spec=$SPEC/$MTP_DRAFTS)..."
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, spec=$SPEC/$MTP_DRAFTS, dyn=$AUTO_DYNAMIC_MTP, nomtp_b=$AUTO_NOMTP_MIN_B)..."
 nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
 echo $! > "$LOG_DIR/rank0.pid"
 
