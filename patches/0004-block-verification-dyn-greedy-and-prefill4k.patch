@@ -1,0 +1,469 @@
+diff --git a/src/comm/comm_protocol.h b/src/comm/comm_protocol.h
+index 9a659af..e854fdd 100644
+--- a/src/comm/comm_protocol.h
++++ b/src/comm/comm_protocol.h
+@@ -24,7 +24,7 @@ namespace chonkengine::comm {
+ inline constexpr std::uint32_t kSmallSlots          = 128;
+ inline constexpr std::size_t kSmallSlotBytes        = 1024ULL * 1024ULL;
+ inline constexpr std::uint32_t kLargeSlots          = 2;
+-inline constexpr std::size_t kLargeSlotBytes        = 16ULL * 1024ULL * 1024ULL;
++inline constexpr std::size_t kLargeSlotBytes        = 64ULL * 1024ULL * 1024ULL;
+ inline constexpr std::uint32_t kTotalSlots          = kSmallSlots + kLargeSlots;
+ 
+ // Lock-free GPU -> CPU proxy command ring. Power-of-two size strictly greater than kTotalSlots.
+@@ -76,9 +76,9 @@ static_assert(sizeof(SlotTrailer) == 64, "SlotTrailer must occupy exactly one 64
+ //   bits [24:0]  = collective payload byte count (up to kLargeSlotBytes = 16 MiB)
+ // Carried atomically in the existing 8-byte inline RDMA trailer so peer mismatches on payload
+ // length or rail mode trap immediately instead of silently mixing rows or timing out after 60 s.
+-inline constexpr std::uint32_t kTrailerBytesBits = 25u;
+-inline constexpr std::uint32_t kTrailerDualBit   = 25u;
+-inline constexpr std::uint32_t kTrailerSeqShift  = 26u;
++inline constexpr std::uint32_t kTrailerBytesBits = 27u;
++inline constexpr std::uint32_t kTrailerDualBit   = 27u;
++inline constexpr std::uint32_t kTrailerSeqShift  = 28u;
+ inline constexpr std::uint64_t kTrailerBytesMask = (1ull << kTrailerBytesBits) - 1ull;
+ inline constexpr std::uint64_t kTrailerDualMask  = 1ull << kTrailerDualBit;
+ inline constexpr std::uint64_t kTrailerSeqMask   = (1ull << (64u - kTrailerSeqShift)) - 1ull;
+diff --git a/src/engine/engine.cpp b/src/engine/engine.cpp
+index 381a74f..3af75a8 100644
+--- a/src/engine/engine.cpp
++++ b/src/engine/engine.cpp
+@@ -1518,8 +1518,10 @@ private:
+                     static const int32_t batch_cap_env3 = []() { const char* v = std::getenv("CHONKENGINE_AUTO_BATCH_CAP"); return (v && *v) ? std::atoi(v) : 1; }();
+                     static const int32_t stoch_cap_env3 = []() { const char* v = std::getenv("CHONKENGINE_AUTO_STOCH_CAP"); return (v && *v) ? std::atoi(v) : 2; }();
+                     static const bool dyn_mtp_env       = []() { const char* v = std::getenv("CHONKENGINE_AUTO_DYNAMIC_MTP"); return !(v && v[0] == '0'); }();
++                    static const bool dyn_greedy_env    = []() { const char* v = std::getenv("CHONKENGINE_DYN_GREEDY"); return !(v && v[0] == '0'); }();
+                     const int32_t b1_stoch_cap          = dyn_mtp_env ? req.mtp_dyn_depth : stoch_cap_env3;
+-                    const int32_t auto_cap              = (B >= 3) ? batch_cap_env3 : ((e.sampling.temperature > 0.0f) ? b1_stoch_cap : 3);
++                    const int32_t b1_greedy_cap         = (dyn_mtp_env && dyn_greedy_env) ? req.mtp_dyn_depth : 3;
++                    const int32_t auto_cap              = (B >= 3) ? batch_cap_env3 : ((e.sampling.temperature > 0.0f) ? b1_stoch_cap : b1_greedy_cap);
+                     cap_mtp = std::min<int32_t>(cap_mtp, auto_cap);
+                 }
+                 e.max_valid_drafts = cap_mtp;
+diff --git a/src/model/step_kernels.cu b/src/model/step_kernels.cu
+index 79a9993..9f2a026 100644
+--- a/src/model/step_kernels.cu
++++ b/src/model/step_kernels.cu
+@@ -6,6 +6,7 @@
+ 
+ #include <climits>
+ #include <cmath>
++#include <cstdlib>
+ #include <cstdint>
+ #include <math_constants.h>
+ #include <stdexcept>
+@@ -140,7 +141,8 @@ __launch_bounds__(32) __global__ void batched_verify_accept_kernel(
+     const kernels::LocalTopKEntry* __restrict__ peer_topk, int32_t B, int32_t T_per_seq, int32_t K,
+     const BatchStepInDev* __restrict__ in, const kernels::SamplingConfig* __restrict__ seq_cfgs,
+     BatchStepOutDev* __restrict__ out,
+-    const kernels::DraftDistribution* __restrict__ slot_draft_dists, int32_t eos_token) {
++    const kernels::DraftDistribution* __restrict__ slot_draft_dists, int32_t eos_token,
++    bool block_verify) {
+     const int b = static_cast<int>(blockIdx.x);
+     if (b >= B) return;
+     const int lane     = static_cast<int>(threadIdx.x);
+@@ -161,6 +163,9 @@ __launch_bounds__(32) __global__ void batched_verify_accept_kernel(
+     __shared__ float cand_val[kernels::kSamplerCandidateCap];
+     __shared__ int cand_idx[kernels::kSamplerCandidateCap];
+     __shared__ float prob[kernels::kSamplerCandidateCap];
++    __shared__ int s_ids[kStepMaxTokens][kernels::kSamplerCandidateCap];
++    __shared__ float s_probs[kStepMaxTokens][kernels::kSamplerCandidateCap];
++    __shared__ int s_sup[kStepMaxTokens];
+     __shared__ int s_stop;
+ 
+     const kernels::SamplingConfig cfg = seq_cfgs[b];
+@@ -205,6 +210,138 @@ __launch_bounds__(32) __global__ void batched_verify_accept_kernel(
+         const bool use_dists = (slot_draft_dists != nullptr && in->draft_kind[b] != 0);
+         const kernels::DraftDistribution* dd_base =
+             use_dists ? (slot_draft_dists + static_cast<std::size_t>(slot) * kMtpDrafts) : nullptr;
++        if (block_verify && !greedy && !cfg.replay_seed && (extent - forced_cnt) >= 2) {
++            // Sun et al. (ICML 2024 / arXiv:2403.10444) Algorithm 2: Exact Block Verification.
++            if (lane == 0) {
++                for (int32_t col = 0; col < forced_cnt; ++col) {
++                    seq_licensed[col] = seq_drafts[col];
++                }
++            }
++            for (int32_t col = forced_cnt; col <= extent; ++col) {
++                const int n = warp_merge_topk_row(local_topk, peer_topk, row_base + col, K, cfg,
++                                                  lane, cand_val, cand_idx);
++                if (lane == 0) {
++                    const int support = (n > 1 && ::isfinite(cand_val[0]))
++                                            ? kernels::sampling_support(cfg, cand_val, n, prob)
++                                            : 1;
++                    if (support == 1) prob[0] = 1.0f;
++                    s_sup[col] = support;
++                    for (int j = 0; j < support; ++j) {
++                        s_ids[col][j]   = cand_idx[j];
++                        s_probs[col][j] = prob[j];
++                    }
++                }
++                __syncwarp();
++            }
++            if (lane == 0) {
++                const int32_t f         = forced_cnt;
++                const int32_t gamma     = extent - f;
++                const uint32_t rng_draw = in->seq_steps[b];
++                float p_arr[kStepMaxTokens];
++                p_arr[0]    = 1.0f;
++                int32_t tau = 0;
++
++                auto lookup_q = [&](int32_t c, int32_t tok) -> float {
++                    const kernels::DraftDistribution* dd =
++                        (dd_base && c < kMtpDrafts) ? &dd_base[c] : nullptr;
++                    if (dd != nullptr && dd->n > 0) {
++                        const int qn =
++                            dd->n < kernels::kDraftSupport ? dd->n : kernels::kDraftSupport;
++                        for (int j = 0; j < qn; ++j) {
++                            if (dd->ids[j] == tok) return dd->probs[j];
++                        }
++                        return 0.0f;
++                    }
++                    return (tok == seq_drafts[c]) ? 1.0f : 0.0f;
++                };
++
++                for (int32_t i = 1; i <= gamma; ++i) {
++                    const int32_t c_prev = f + i - 1;
++                    const int32_t d      = seq_drafts[c_prev];
++                    float p_d            = 0.0f;
++                    const int sup_prev   = s_sup[c_prev];
++                    for (int j = 0; j < sup_prev; ++j) {
++                        if (s_ids[c_prev][j] == d) {
++                            p_d = s_probs[c_prev][j];
++                            break;
++                        }
++                    }
++                    const float q_d = lookup_q(c_prev, d);
++                    float p_i       = 0.0f;
++                    if (p_arr[i - 1] > 0.0f && p_d > 0.0f && q_d > 0.0f) {
++                        const float r = p_arr[i - 1] * (p_d / q_d);
++                        p_i           = (r < 1.0f) ? r : 1.0f;
++                    }
++                    p_arr[i] = p_i;
++
++                    float h_i = 0.0f;
++                    if (i == gamma) {
++                        h_i = p_i;
++                    } else if (p_i > 0.0f) {
++                        const int32_t c_cur = f + i;
++                        const int sup_cur   = s_sup[c_cur];
++                        float S_i           = 0.0f;
++                        for (int j = 0; j < sup_cur; ++j) {
++                            const float diff =
++                                p_i * s_probs[c_cur][j] - lookup_q(c_cur, s_ids[c_cur][j]);
++                            if (diff > 0.0f) S_i += diff;
++                        }
++                        const float denom = S_i + (1.0f - p_i);
++                        if (S_i > 0.0f && denom > 0.0f) {
++                            h_i = S_i / denom;
++                        }
++                    }
++                    const float eta = kernels::sampling_uniform(
++                        cfg.seed, p0 + c_prev + 1, kernels::kSamplePurposeSpeculativeAccept,
++                        rng_draw);
++                    if (eta < h_i) {
++                        tau = i;
++                    }
++                }
++
++                for (int32_t i = 0; i < tau; ++i) {
++                    seq_licensed[f + i] = seq_drafts[f + i];
++                }
++                accepted             = f + tau;
++                const int32_t c_term = f + tau;
++                if (tau == gamma) {
++                    const float u_bonus = kernels::sampling_uniform(
++                        cfg.seed, p0 + extent + 1, kernels::kSamplePurposeSpeculativeBonus,
++                        rng_draw);
++                    terminal = kernels::sampling_pick_from_support(
++                        s_ids[extent], s_probs[extent], s_sup[extent], -1, u_bonus);
++                } else {
++                    const float u_corr = kernels::sampling_uniform(
++                        cfg.seed, p0 + c_term + 1, kernels::kSamplePurposeSpeculativeCorrection,
++                        rng_draw);
++                    const float p_scale = p_arr[tau];
++                    const int sup_term  = s_sup[c_term];
++                    float residual[kernels::kSamplerCandidateCap];
++                    float mass = 0.0f;
++                    for (int j = 0; j < sup_term; ++j) {
++                        const float diff =
++                            p_scale * s_probs[c_term][j] - lookup_q(c_term, s_ids[c_term][j]);
++                        residual[j] = (diff > 0.0f) ? diff : 0.0f;
++                        mass += residual[j];
++                    }
++                    if (mass <= 0.0f) {
++                        terminal = s_ids[c_term][0];
++                    } else {
++                        const float goal = u_corr * mass;
++                        float acc        = 0.0f;
++                        int picked       = s_ids[c_term][0];
++                        for (int j = 0; j < sup_term; ++j) {
++                            if (!(residual[j] > 0.0f)) continue;
++                            acc += residual[j];
++                            picked = s_ids[c_term][j];
++                            if (goal < acc) break;
++                        }
++                        terminal = picked;
++                    }
++                }
++            }
++            __syncwarp();
++        } else
+         for (int32_t col = 0; col <= extent; ++col) {
+             if (col < forced_cnt) {
+                 if (lane == 0) {
+@@ -449,10 +586,17 @@ void step_batched_verify_accept(const kernels::LocalTopKEntry* local_topk,
+                                 int32_t T_per_seq, int32_t K, const BatchStepInDev* in,
+                                 const kernels::SamplingConfig* seq_cfgs, BatchStepOutDev* out,
+                                 const kernels::DraftDistribution* slot_draft_dists,
+-                                int32_t eos_token, cudaStream_t s) {
++                                int32_t eos_token, cudaStream_t s, int block_verify_override) {
+     if (B <= 0) return;
++    static const bool env_block_verify = []() {
++        const char* v = std::getenv("CHONKENGINE_BLOCK_VERIFY");
++        return !(v && v[0] == '0');
++    }();
++    const bool use_block_verify =
++        (block_verify_override >= 0) ? (block_verify_override != 0) : env_block_verify;
+     batched_verify_accept_kernel<<<B, 32, 0, s>>>(local_topk, peer_topk, B, T_per_seq, K, in,
+-                                                  seq_cfgs, out, slot_draft_dists, eos_token);
++                                                  seq_cfgs, out, slot_draft_dists, eos_token,
++                                                  use_block_verify);
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
+diff --git a/src/model/step_kernels.h b/src/model/step_kernels.h
+index 10ce485..b7a1559 100644
+--- a/src/model/step_kernels.h
++++ b/src/model/step_kernels.h
+@@ -66,7 +66,8 @@ void step_batched_verify_accept(const kernels::LocalTopKEntry* local_topk,
+                                 int32_t T_per_seq, int32_t K, const BatchStepInDev* in,
+                                 const kernels::SamplingConfig* seq_cfgs, BatchStepOutDev* out,
+                                 const kernels::DraftDistribution* slot_draft_dists,
+-                                int32_t eos_token, cudaStream_t s);
++                                int32_t eos_token, cudaStream_t s,
++                                int block_verify_override = -1);
+ 
+ // Samples one MTP draft per row (B rows) from local (+ optional TP=2 peer) Top-K entries,
+ // writing `out_tokens[b]` and `out_dists[b]` (n=0 for greedy, truncated q for sampled),
+diff --git a/src/serve/cli_common.cpp b/src/serve/cli_common.cpp
+index c6d98a8..3260086 100644
+--- a/src/serve/cli_common.cpp
++++ b/src/serve/cli_common.cpp
+@@ -173,8 +173,8 @@ bool parse_sampling_flag(std::string_view arg, const RequireValue& value,
+ void validate_engine_options(const EngineOptions& options) {
+     if (options.model_dir.empty()) throw std::invalid_argument("--model-dir is required");
+     if (options.max_context == 0) throw std::invalid_argument("--ctx must be positive");
+-    if (options.prefill_chunk == 0 || options.prefill_chunk % 8 != 0 || options.prefill_chunk > 2048) {
+-        throw std::invalid_argument("--prefill-chunk must be a positive multiple of 8 and <= 2048");
++    if (options.prefill_chunk == 0 || options.prefill_chunk % 8 != 0 || options.prefill_chunk > 8192) {
++        throw std::invalid_argument("--prefill-chunk must be a positive multiple of 8 and <= 8192");
+     }
+     if (options.read_threads < 1 || options.read_threads > 64) {
+         throw std::invalid_argument("--read-threads must be in [1,64]");
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+index c20bf2a..6c108b0 100644
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -38,4 +38,11 @@ if(NOT CHONKENGINE_CPU_ONLY)
+       CUDA::cudart)
+     add_test(NAME superkernels COMMAND test_superkernels)
+   endif()
++
++  if(TARGET chonkengine_model)
++    add_executable(test_block_verify test_block_verify.cu)
++    chonkengine_internal_includes(test_block_verify)
++    target_link_libraries(test_block_verify PRIVATE chonkengine_model CUDA::cudart)
++    add_test(NAME block_verify COMMAND test_block_verify)
++  endif()
+ endif()
+diff --git a/tests/test_block_verify.cu b/tests/test_block_verify.cu
+new file mode 100644
+index 0000000..6e80ef9
+--- /dev/null
++++ b/tests/test_block_verify.cu
+@@ -0,0 +1,172 @@
++#include "core/device.h"
++#include "core/model_dims.h"
++#include "kernels/head/head.h"
++#include "model/step_kernels.h"
++
++#include <cuda_runtime.h>
++#include <cmath>
++#include <cstdint>
++#include <iostream>
++#include <random>
++#include <vector>
++
++using namespace chonkengine;
++
++struct DeviceBuffer {
++    void* p = nullptr; std::size_t bytes = 0;
++    explicit DeviceBuffer(std::size_t n) : bytes(n) { CUDA_CHECK(cudaMalloc(&p, n)); }
++    ~DeviceBuffer() { if (p) cudaFree(p); }
++};
++
++#define CHECK(cond, msg)                                                              \
++    do {                                                                              \
++        if (!(cond)) {                                                                \
++            std::cerr << "[FAIL] " << (msg) << " (line " << __LINE__ << ")\n";        \
++            std::exit(1);                                                             \
++        }                                                                             \
++    } while (0)
++
++static void run_mc_check(int32_t gamma, int num_trials, cudaStream_t s) {
++    // 4-token vocabulary test with intentionally skewed M_b vs M_s where block verification
++    // gains ~8-15% accepted tokens over token verification while remaining 100% distribution-exact.
++    constexpr int V = 4;
++    const double Mb[V] = {0.18, 0.42, 0.27, 0.13};
++    const double Ms[V] = {0.42, 0.18, 0.25, 0.15};
++    double log_Mb[V];
++    for (int v = 0; v < V; ++v) log_Mb[v] = std::log(Mb[v]);
++
++    const int32_t T = gamma + 1;
++    const int32_t K = kernels::kDraftSupport;
++    const int32_t B = 32;  // run 32 independent sequences per launch!
++
++    DeviceBuffer d_topk(static_cast<std::size_t>(B) * T * K * sizeof(kernels::LocalTopKEntry));
++    DeviceBuffer d_in(sizeof(model::BatchStepInDev));
++    DeviceBuffer d_out(sizeof(model::BatchStepOutDev));
++    DeviceBuffer d_cfgs(static_cast<std::size_t>(B) * sizeof(kernels::SamplingConfig));
++    DeviceBuffer d_dd(static_cast<std::size_t>(B) * model::kMtpDrafts * sizeof(kernels::DraftDistribution));
++
++    std::vector<kernels::LocalTopKEntry> h_topk(static_cast<std::size_t>(B) * T * K);
++    for (int b = 0; b < B; ++b) {
++        for (int t = 0; t < T; ++t) {
++            for (int k = 0; k < K; ++k) {
++                auto& e = h_topk[(static_cast<std::size_t>(b) * T + t) * K + k];
++                if (k < V) {
++                    e.token_id = k;
++                    e.logit    = static_cast<float>(log_Mb[k]);
++                } else {
++                    e.token_id = -1;
++                    e.logit    = -1e30f;
++                }
++            }
++        }
++    }
++    CUDA_CHECK(cudaMemcpy(d_topk.p, h_topk.data(), d_topk.bytes, cudaMemcpyHostToDevice));
++
++    std::vector<kernels::DraftDistribution> h_dd(static_cast<std::size_t>(B) * model::kMtpDrafts);
++    for (auto& dd : h_dd) {
++        dd.n = V;
++        for (int v = 0; v < V; ++v) {
++            dd.ids[v]   = v;
++            dd.probs[v] = static_cast<float>(Ms[v]);
++        }
++    }
++    CUDA_CHECK(cudaMemcpy(d_dd.p, h_dd.data(), d_dd.bytes, cudaMemcpyHostToDevice));
++
++    std::vector<kernels::SamplingConfig> h_cfgs(B);
++    for (int b = 0; b < B; ++b) {
++        h_cfgs[b].temperature = 1.0f;
++        h_cfgs[b].top_p       = 1.0f;
++        h_cfgs[b].min_p       = 0.0f;
++        h_cfgs[b].top_k       = 0;
++        h_cfgs[b].seed        = 1234567ULL + static_cast<uint64_t>(b) * 97ULL;
++    }
++    CUDA_CHECK(cudaMemcpy(d_cfgs.p, h_cfgs.data(), d_cfgs.bytes, cudaMemcpyHostToDevice));
++
++    double mean_acc[2] = {0.0, 0.0};
++    for (int mode = 0; mode < 2; ++mode) {
++        std::mt19937_64 rng(777 + gamma * 13 + mode);
++        std::discrete_distribution<int> draw_ms(Ms, Ms + V);
++        std::discrete_distribution<int> draw_mb(Mb, Mb + V);
++
++        // Track marginal counts at every output position 0..gamma (and pair counts (pos0, pos1))
++        std::vector<std::vector<double>> pos_cnt(gamma + 1, std::vector<double>(V, 0.0));
++        double pair_cnt[V][V] = {};
++        double total_acc = 0.0;
++        const int rounds = (num_trials + B - 1) / B;
++        const int N      = rounds * B;
++
++        model::BatchStepInDev h_in{};
++        model::BatchStepOutDev h_out{};
++
++        for (int r = 0; r < rounds; ++r) {
++            for (int b = 0; b < B; ++b) {
++                h_in.active_slots[b]  = b;
++                h_in.pos0[b]          = 10 + r * 3;
++                h_in.forced_tokens[b] = -1;
++                h_in.forced_count[b]  = 0;
++                h_in.draft_counts[b]  = gamma;
++                h_in.draft_kind[b]    = 1;
++                h_in.seq_steps[b]     = static_cast<uint32_t>(r * 37 + b + 1);
++                for (int j = 0; j < gamma; ++j) {
++                    h_in.drafts[b * T + j] = draw_ms(rng);
++                }
++            }
++            CUDA_CHECK(cudaMemcpyAsync(d_in.p, &h_in, sizeof(h_in), cudaMemcpyHostToDevice, s));
++            model::step_batched_verify_accept(
++                static_cast<const kernels::LocalTopKEntry*>(d_topk.p), nullptr, B, T, K,
++                static_cast<const model::BatchStepInDev*>(d_in.p),
++                static_cast<const kernels::SamplingConfig*>(d_cfgs.p),
++                static_cast<model::BatchStepOutDev*>(d_out.p),
++                static_cast<const kernels::DraftDistribution*>(d_dd.p), -1, s, mode);
++            CUDA_CHECK(cudaMemcpyAsync(&h_out, d_out.p, sizeof(h_out), cudaMemcpyDeviceToHost, s));
++            CUDA_CHECK(cudaStreamSynchronize(s));
++
++            for (int b = 0; b < B; ++b) {
++                const int acc = h_out.accepted[b];
++                const int cnt = h_out.licensed_count[b];
++                CHECK(cnt == acc + 1 && acc >= 0 && acc <= gamma, "invalid accepted/licensed_count");
++                total_acc += acc;
++                int seq[8];
++                for (int j = 0; j < cnt; ++j) seq[j] = h_out.licensed[b * T + j];
++                for (int j = cnt; j <= gamma; ++j) seq[j] = draw_mb(rng);
++                for (int j = 0; j <= gamma; ++j) {
++                    CHECK(seq[j] >= 0 && seq[j] < V, "out of range token");
++                    pos_cnt[j][seq[j]] += 1.0;
++                }
++                pair_cnt[seq[0]][seq[1]] += 1.0;
++            }
++        }
++        mean_acc[mode] = total_acc / N;
++        double max_marg_err = 0.0;
++        for (int j = 0; j <= gamma; ++j) {
++            for (int v = 0; v < V; ++v) {
++                max_marg_err = std::max(max_marg_err, std::abs(pos_cnt[j][v] / N - Mb[v]));
++            }
++        }
++        double max_pair_err = 0.0;
++        for (int u = 0; u < V; ++u) {
++            for (int v = 0; v < V; ++v) {
++                max_pair_err = std::max(max_pair_err, std::abs(pair_cnt[u][v] / N - Mb[u] * Mb[v]));
++            }
++        }
++        std::cout << "[gamma=" << gamma << " mode=" << (mode ? "block" : "token")
++                  << "] E[acc]=" << mean_acc[mode]
++                  << " max_marg_err=" << max_marg_err
++                  << " max_pair_err=" << max_pair_err << "\n";
++        CHECK(max_marg_err < 0.012, "marginal distribution mismatch!");
++        CHECK(max_pair_err < 0.012, "joint pair distribution mismatch!");
++    }
++    CHECK(mean_acc[1] > mean_acc[0] * 1.03, "block verification did not beat token verification!");
++    std::cout << "[PASS] Block Verification gamma=" << gamma << " exactness & +"
++              << ((mean_acc[1] / mean_acc[0] - 1.0) * 100.0) << "% E[acc] gain!\n";
++}
++
++int main() {
++    cudaStream_t s = nullptr;
++    CUDA_CHECK(cudaStreamCreate(&s));
++    run_mc_check(3, 64000, s);
++    run_mc_check(2, 64000, s);
++    CUDA_CHECK(cudaStreamDestroy(s));
++    std::cout << "ALL BLOCK VERIFICATION GPU TESTS PASSED!\n";
++    return 0;
++}
+diff --git a/tests/test_comm_cpu.cpp b/tests/test_comm_cpu.cpp
+index 7dd3a05..7eba13a 100644
+--- a/tests/test_comm_cpu.cpp
++++ b/tests/test_comm_cpu.cpp
+@@ -203,7 +203,7 @@ void test_ring_slot_and_slab_math() {
+     static_assert(kSmallSlots == 128);
+     static_assert(kSmallSlotBytes == 1024ULL * 1024ULL);
+     static_assert(kLargeSlots == 2);
+-    static_assert(kLargeSlotBytes == 16ULL * 1024ULL * 1024ULL);
++    static_assert(kLargeSlotBytes == 64ULL * 1024ULL * 1024ULL);
+     static_assert(kTotalSlots == 130);
+     static_assert(kRingSize == 256);
+     static_assert(kRingMask == 255);

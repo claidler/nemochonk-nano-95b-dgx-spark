@@ -12,8 +12,8 @@ MODEL_ID="${MODEL_ID:-mistral-5-nano}"
 HOST="${HOST:-0.0.0.0}"
 PORT="${PORT:-8000}"
 CTX="${CTX:-1048576}"
-PREFILL_CHUNK="${PREFILL_CHUNK:-2048}"
-CKPT_INTERVAL="${CKPT_INTERVAL:-2048}"
+PREFILL_CHUNK="${PREFILL_CHUNK:-4096}"
+CKPT_INTERVAL="${CKPT_INTERVAL:-4096}"
 MAX_RUNNING="${MAX_RUNNING:-32}"
 SPEC="${SPEC:-auto}"
 MTP_DRAFTS="${MTP_DRAFTS:-3}"
@@ -28,7 +28,11 @@ NVFP4_SHARED="${CHONKENGINE_NVFP4_SHARED:-1}"
 NVFP4_TRUNK_MAX_T="${CHONKENGINE_NVFP4_TRUNK_MAX_T:-8}"
 MOE_DECODE_MAX_T="${CHONKENGINE_MOE_DECODE_MAX_T:-32}"
 AUTO_DYNAMIC_MTP="${CHONKENGINE_AUTO_DYNAMIC_MTP:-1}"
+DYN_GREEDY="${CHONKENGINE_DYN_GREEDY:-1}"
+BLOCK_VERIFY="${CHONKENGINE_BLOCK_VERIFY:-1}"
 AUTO_NOMTP_MIN_B="${CHONKENGINE_AUTO_NOMTP_MIN_B:-4}"
+MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-65536}"
+MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}"
 TP_MASTER="${TP_MASTER:-192.168.100.1}"
 TP_PORT="${TP_PORT:-29550}"
 TP_RAIL_A="${TP_RAIL_A:-rocep1s0f0}"
@@ -51,6 +55,11 @@ ssh -n -o BatchMode=yes "$WORKER_HOST" "sudo -n ip link set dev '$IFACE_A' mtu 9
 # Stop any prior instance first
 "$DIR/stop.sh" >/dev/null 2>&1 || true
 
+# Evict checkpoint safetensors from Linux page cache on both Sparks (rootless POSIX_FADV_DONTNEED)
+# so unified GPU allocations receive free pages without UMA stall or phantom OOM on restarts.
+find "$MODEL_DIR" -type f -name "*.safetensors" -exec dd if={} iflag=nocache count=0 status=none \; 2>/dev/null || true
+ssh -n -o BatchMode=yes "$WORKER_HOST" "find '$MODEL_DIR' -type f -name '*.safetensors' -exec dd if={} iflag=nocache count=0 status=none \; 2>/dev/null || true" || true
+
 ENV_ARGS=(
   env
   "CHONKENGINE_DEFAULT_REASONING_EFFORT=$DEFAULT_REASONING_EFFORT"
@@ -61,7 +70,11 @@ ENV_ARGS=(
   "CHONKENGINE_NVFP4_TRUNK_MAX_T=$NVFP4_TRUNK_MAX_T"
   "CHONKENGINE_MOE_DECODE_MAX_T=$MOE_DECODE_MAX_T"
   "CHONKENGINE_AUTO_DYNAMIC_MTP=$AUTO_DYNAMIC_MTP"
+  "CHONKENGINE_DYN_GREEDY=$DYN_GREEDY"
+  "CHONKENGINE_BLOCK_VERIFY=$BLOCK_VERIFY"
   "CHONKENGINE_AUTO_NOMTP_MIN_B=$AUTO_NOMTP_MIN_B"
+  "MALLOC_MMAP_THRESHOLD_=$MALLOC_MMAP_THRESHOLD_"
+  "MALLOC_TRIM_THRESHOLD_=$MALLOC_TRIM_THRESHOLD_"
 )
 
 COMMON_ARGS=(
@@ -101,7 +114,7 @@ RANK1_ARGS=(
 TASKSET_PREFIX=()
 [ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, spec=$SPEC/$MTP_DRAFTS, dyn=$AUTO_DYNAMIC_MTP, nomtp_b=$AUTO_NOMTP_MIN_B)..."
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/g:$DYN_GREEDY, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
 nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
 echo $! > "$LOG_DIR/rank0.pid"
 

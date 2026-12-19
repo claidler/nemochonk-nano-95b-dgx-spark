@@ -32,9 +32,11 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS="-O3 -mcpu=native" \
   -DCMAKE_CUDA_FLAGS=""
 
-cmake --build build --target test_superkernels chonkengine-profile chonkengine-serve -j "$JOBS"
+cmake --build build --target test_comm_cpu test_block_verify test_superkernels chonkengine-profile chonkengine-serve -j "$JOBS"
 
-echo "Running GPU superkernel verification suite..."
+echo "Running CPU comm, Block Verification, and GPU superkernel verification suites..."
+./build/tests/test_comm_cpu
+./build/tests/test_block_verify
 ./build/tests/test_superkernels
 
 if [ "$SYNC_WORKER" = "1" ] && [ -n "$WORKER_HOST" ]; then
