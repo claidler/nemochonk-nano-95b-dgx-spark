@@ -25,10 +25,10 @@ index 9a659af..e854fdd 100644
  inline constexpr std::uint64_t kTrailerDualMask  = 1ull << kTrailerDualBit;
  inline constexpr std::uint64_t kTrailerSeqMask   = (1ull << (64u - kTrailerSeqShift)) - 1ull;
 diff --git a/src/engine/engine.cpp b/src/engine/engine.cpp
-index 381a74f..3af75a8 100644
+index 6924e15..1c95019 100644
 --- a/src/engine/engine.cpp
 +++ b/src/engine/engine.cpp
-@@ -1518,8 +1518,10 @@ private:
+@@ -1529,8 +1529,10 @@ private:
                      static const int32_t batch_cap_env3 = []() { const char* v = std::getenv("CHONKENGINE_AUTO_BATCH_CAP"); return (v && *v) ? std::atoi(v) : 1; }();
                      static const int32_t stoch_cap_env3 = []() { const char* v = std::getenv("CHONKENGINE_AUTO_STOCH_CAP"); return (v && *v) ? std::atoi(v) : 2; }();
                      static const bool dyn_mtp_env       = []() { const char* v = std::getenv("CHONKENGINE_AUTO_DYNAMIC_MTP"); return !(v && v[0] == '0'); }();
@@ -261,10 +261,10 @@ index c6d98a8..3260086 100644
      if (options.read_threads < 1 || options.read_threads > 64) {
          throw std::invalid_argument("--read-threads must be in [1,64]");
 diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
-index c20bf2a..6c108b0 100644
+index bed8c64..92b0b76 100644
 --- a/tests/CMakeLists.txt
 +++ b/tests/CMakeLists.txt
-@@ -38,4 +38,11 @@ if(NOT CHONKENGINE_CPU_ONLY)
+@@ -45,4 +45,11 @@ if(NOT CHONKENGINE_CPU_ONLY)
        CUDA::cudart)
      add_test(NAME superkernels COMMAND test_superkernels)
    endif()

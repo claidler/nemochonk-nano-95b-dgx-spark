@@ -6,7 +6,7 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 UPSTREAM_URL="${UPSTREAM_URL:-https://github.com/totally-tim/chonkengine-dual-sparks.git}"
-UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-55b0a630}"
+UPSTREAM_COMMIT="${UPSTREAM_COMMIT:-e51828e9}"
 SRC_DIR="${SRC_DIR:-$DIR/chonkengine-dual-sparks}"
 WORKER_HOST="${WORKER_HOST:-192.168.100.3}"
 SYNC_WORKER="${SYNC_WORKER:-1}"

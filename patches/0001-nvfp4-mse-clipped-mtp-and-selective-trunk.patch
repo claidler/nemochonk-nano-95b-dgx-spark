@@ -52,10 +52,10 @@ index c63d35b..1306782 100644
 +
  }  // namespace chonkengine::kernels
 diff --git a/src/kernels/linear/mxfp8_kernels.cu b/src/kernels/linear/mxfp8_kernels.cu
-index 038c64f..ae1f1cb 100644
+index 9860651..1ff1abb 100644
 --- a/src/kernels/linear/mxfp8_kernels.cu
 +++ b/src/kernels/linear/mxfp8_kernels.cu
-@@ -524,6 +524,248 @@ void dispatch_mxfp8_kind(const __nv_bfloat16* x, std::int32_t tokens, const Mxfp
+@@ -997,6 +997,248 @@ void dispatch_mxfp8_kind(const __nv_bfloat16* x, std::int32_t tokens, const Mxfp
      launch_mxfp8_gemm(a_codes, a_scales, tokens, w, output, stream);
  }
  
@@ -304,7 +304,7 @@ index 038c64f..ae1f1cb 100644
  }  // namespace
  
  std::size_t linear_mxfp8_workspace_bytes(std::int32_t k, std::int32_t max_tokens) {
-@@ -604,4 +846,28 @@ void linear_mxfp8_prequantized(const std::uint8_t* a_codes, const std::uint8_t*
+@@ -1077,4 +1319,28 @@ void linear_mxfp8_prequantized(const std::uint8_t* a_codes, const std::uint8_t*
      throw std::invalid_argument("linear_mxfp8_prequantized: unknown epilogue");
  }
  
@@ -476,7 +476,7 @@ index 7360487..61261f3 100644
 +
  }  // namespace chonkengine::kernels
 diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
-index 7f30ab5..4740103 100644
+index 3f4c688..cf3a6e2 100644
 --- a/src/model/batch_step_runner.cpp
 +++ b/src/model/batch_step_runner.cpp
 @@ -211,7 +211,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
@@ -488,7 +488,7 @@ index 7f30ab5..4740103 100644
      if (depth > 1) {
          CUDA_CHECK(cudaMemcpyAsync(mtp_prev_h_dev_, last_h, kHidden * sizeof(__nv_bfloat16),
                                     cudaMemcpyDeviceToDevice, s));
-@@ -235,7 +235,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
+@@ -236,7 +236,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
      for (int32_t d = 1; d < depth; ++d) {
          fwd.run_mtp_step(&mtp_drafts_dev_[d - 1], mtp_prev_h_dev_, &mtp_in_dev_->dpos[d], 1,
                           mtp_btable_dev_, max_keys, /*batched=*/false, 1, 1, nullptr, 0, s);
@@ -506,7 +506,7 @@ index 7f30ab5..4740103 100644
      if (depth > 1) {
          CUDA_CHECK(cudaMemcpyAsync(mtp_prev_h_dev_, ws.mtp_hid,
                                     static_cast<std::size_t>(B_bucket) * kHidden * sizeof(__nv_bfloat16),
-@@ -393,7 +393,7 @@ void BatchStepRunner::enqueue_mtp_batch_graph(int32_t B_bucket, int32_t nt_w, in
+@@ -392,7 +392,7 @@ void BatchStepRunner::enqueue_mtp_batch_graph(int32_t B_bucket, int32_t nt_w, in
          fwd.run_mtp_step(mtp_drafts_dev_ + static_cast<std::size_t>(d - 1) * B_bucket,
                           mtp_prev_h_dev_, mtp_batch_in_dev_->dpos[d], B_bucket, nullptr, max_keys,
                           /*batched=*/true, B_bucket, 1, mtp_btable_dev_, max_pages, s);
@@ -516,7 +516,7 @@ index 7f30ab5..4740103 100644
              CUDA_CHECK(cudaMemcpyAsync(
                  mtp_prev_h_dev_, ws.mtp_hid,
 diff --git a/src/model/forward.cpp b/src/model/forward.cpp
-index 3829e7c..3b8db9e 100644
+index 15eb282..adbd5c4 100644
 --- a/src/model/forward.cpp
 +++ b/src/model/forward.cpp
 @@ -10,6 +10,7 @@
@@ -542,7 +542,7 @@ index 3829e7c..3b8db9e 100644
      if (w.is_mxfp8()) {
          k::linear_mxfp8(x, T, w.mxfp8, ep, ws.linear_ws, ws.linear_ws_bytes, s, ctx_.mxfp8_path);
      } else {
-@@ -264,7 +273,12 @@ void Forward::run_moe_routed_partial(const MoeWeights& w, const __nv_bfloat16* s
+@@ -265,7 +274,12 @@ void Forward::run_moe_routed_partial(const MoeWeights& w, const __nv_bfloat16* s
      dense_bf16(shortcut_in, T, w.gate, k::linear_store_f32(ws.router), s);
      dense_bf16(shortcut_in, T, w.down_proj, k::linear_store_bf16(ws.h_lat), s);
  
@@ -556,7 +556,7 @@ index 3829e7c..3b8db9e 100644
      if (use_decode) {
          k::moe_route(ws.router, w.router_biases.data, T, ws.moe_decode.idx, ws.moe_decode.wts, s);
          if (T >= 2) k::moe_group_decode(ws.moe_decode.idx, T, ws.moe_decode, s);
-@@ -527,6 +541,21 @@ void Forward::lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* log
+@@ -568,6 +582,21 @@ void Forward::lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* log
      dense(hidden, rows, ctx_.weights->lm_head(), k::linear_store_f32(logits, tiles), s);
  }
  
@@ -578,20 +578,20 @@ index 3829e7c..3b8db9e 100644
  void Forward::run_mtp_step(const std::int32_t* tokens, const __nv_bfloat16* prev_hidden,
                             const std::int32_t* positions, std::int32_t T,
                             const std::int32_t* block_table, std::int32_t max_keys, bool batched,
-@@ -637,7 +666,12 @@ void Forward::run_mtp_step(const std::int32_t* tokens, const __nv_bfloat16* prev
+@@ -642,7 +671,12 @@ void Forward::run_mtp_step(const std::int32_t* tokens, const __nv_bfloat16* prev
+     auto* residual = ws.mtp_res + (lin_elems - mixer_elems);
+     if (do_last_only) k::mtp_rms_norm(residual, mw.moe.shortcut_norm.data, 1, ws.norm_b, s);
  
-     // 3. MTP Sparse-MQA + Routed MoE partial packed into ONE RoCEv2 AllReduce on TP=2!
-     StepIo dsa_io{};
--    dsa_io.pass              = (T > k::kMoeDecodeMaxTokens) ? Pass::Prefill : Pass::Decode;
+-    const auto pass  = rows > k::kMoeDecodeMaxTokens ? Pass::Prefill : Pass::Decode;
 +    static const std::int32_t mtp_dec_max = []() {
 +        const char* v = std::getenv("CHONKENGINE_MOE_DECODE_MAX_T");
 +        int x = (v && *v) ? std::atoi(v) : k::kMoeDecodeMaxTokens;
 +        return std::clamp<std::int32_t>(x, 1, k::kMoeDecodeMaxTokens);
 +    }();
-+    dsa_io.pass              = (T > mtp_dec_max) ? Pass::Prefill : Pass::Decode;
-     dsa_io.T                 = T;
-     dsa_io.positions         = positions;
-     dsa_io.last_position     = std::max(0, max_keys - 1);
++    const auto pass  = rows > mtp_dec_max ? Pass::Prefill : Pass::Decode;
+     const auto pslot = tp > 1 ? pick_ar_slot(122, packed_elems) : 0u;
+     auto* attn_dst   = tp > 1 ? handle.tx_buf_as<__nv_bfloat16>(pslot) : ws.out_a;
+     auto* lat_dst    = tp > 1 ? attn_dst + mixer_elems : ws.y_lat;
 diff --git a/src/model/forward.h b/src/model/forward.h
 index f864359..dc22a0b 100644
 --- a/src/model/forward.h
@@ -783,10 +783,10 @@ index 5bbdf01..f5f4349 100644
      EmbeddingTable embedding_;
      int tp_size_ = 1;
 diff --git a/tests/test_superkernels.cu b/tests/test_superkernels.cu
-index 69c8cd0..6faa4c9 100644
+index 0bbe1bf..a8a3d70 100644
 --- a/tests/test_superkernels.cu
 +++ b/tests/test_superkernels.cu
-@@ -1024,6 +1024,153 @@ void bench_dsa(cudaStream_t stream) {
+@@ -1269,6 +1269,153 @@ void bench_dsa(cudaStream_t stream) {
      bench_dsa_shape(stream, dims::kMaxPos, 1, 4);
  }
  
@@ -940,7 +940,7 @@ index 69c8cd0..6faa4c9 100644
  }  // namespace
  
  int main(int argc, char** argv) {
-@@ -1044,7 +1191,9 @@ int main(int argc, char** argv) {
+@@ -1289,7 +1436,9 @@ int main(int argc, char** argv) {
          test_native_mx_mma(stream);
          test_wide_res(stream);
          test_mxfp8_linear(stream);

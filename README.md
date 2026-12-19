@@ -2,7 +2,7 @@
 
 High-throughput, quality-verified serving recipe for **Mistral 5 Nano** ([`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored) or official [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)) on **2× NVIDIA DGX Spark** (GB10 `sm_121a`, 121 GiB UMA each, dual-rail 200GbE ConnectX-7 RoCEv2), served as **`mistral-5-nano`** with **`max` thinking by default** and full **1,048,576-token context + Pixtral 30L vision**.
 
-Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (pinned to `55b0a630`), plus three surgical, cleanly tested patches (inspired in part by [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark)'s selective 4-bit MSE-clipping study):
+Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (pinned to `e51828e9` — Wave-1/Wave-2 GB10 Tensor Core DSA/GDP/indexer, `ldmatrix_x4`/small-M MXFP8, HFMA2 MoE decode, fused TP=2 MTP AllReduce, early RoCEv2 overlap, `malloc_trim`, and `tool_choice: "none"` fix), plus four surgical, cleanly tested patches (inspired in part by [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark)'s selective 4-bit MSE-clipping study):
 
 1. **`patches/0001-nvfp4-mse-clipped-mtp-and-selective-trunk.patch`**:
    - Bandwidth-saturated **MSE-optimal block-16 range-clipped NVFP4** (`E2M1` + block-16 `FP8 E4M3` scales + per-row `FP32` global scale, searching 7 shrink factors per block at load time — cutting quantization MSE by 18%, `rel_l2: 0.0970 → 0.0879`, `kernel_vs_deq = 6.7e-8`).
@@ -14,6 +14,8 @@ Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/total
    - Adds **per-request exact-MLE EMA dynamic MTP depth** (`k ∈ {1, 2, 3}` adapting smoothly per request between prose, code, and math) and **auto-nomtp at `B >= 4`** for zero-overhead batched decode under concurrency.
 3. **`patches/0003-reasoning-effort-aliases-and-default-max.patch`**:
    - Maps OpenAI / Moss `reasoning_effort` values (`xhigh → max`, `medium → high`, `minimal/off/none → low`) and defaults omitted `reasoning_effort` to `CHONKENGINE_DEFAULT_REASONING_EFFORT` (`max`).
+4. **`patches/0004-block-verification-dyn-greedy-and-prefill4k.patch`**:
+   - Adds exact lossless **Block Verification** (`CHONKENGINE_BLOCK_VERIFY=1`), dynamic per-request MTP depth for greedy decode (`CHONKENGINE_DYN_GREEDY=1`), and `64 MiB` RDMA large slots (`kTrailerBytesBits=27`) enabling `4096`-token prefill chunks.
 
 ---
 
@@ -27,14 +29,16 @@ Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2
 | Round 1 tuned (`0db391ee`, `drafts=1`, MTU 9000) | `82.55 tok/s` | `92.89 tok/s` | `178.47` | — | — | — | `2,598` | 5/5 |
 | Stock upstream `55b0a630` (`--spec auto`) | `86.03 tok/s` | `99.56 tok/s` | `184.41` | `194.2` | — | — | `2,749` | 5/5 |
 | **Lossless Trunk Mode** (`GDP=0, SH=0` + NVFP4 MTP + `T<=32` conc + dyn MTP) | **`99.33 tok/s`** | **`113.57 tok/s`** | **`207.5`** | **`278.2`** | **`362.5`** | **`541.3`** | **`2,832`** | **49/50 GSM8K · 156/174 · 6/6 byte-exact** |
-| **Default Winner (`v2` MSE-NVFP4 `GDP+Shared+MTP`)** | **`111.9–116.1 tok/s`** | **`124.0 tok/s`** | **`219.9`** | **`282.8`** | **`361.2`** | **`541.3`** | **`2,819`** | **49/50 GSM8K · 157/174 (90.2%) · 8/8 E2E** |
-| **Total Gain vs Initial / Stock `55b0a630`** | **`+63.3%` / `+34.9%`** | **`+45.5%` / `+24.5%`** | **`+149.6%` / `+19.3%`** | **`+45.6%`** | — | — | **`+13.4%`** | **Zero degradation** |
+| **v2 Winner (`55b0a630` + patches 1–4)** | `114.1 tok/s` | `125.7 tok/s` | `219.9` | `282.4` | `361.2` | `541.3` | `2,994` | 49/50 GSM8K · 157/174 (90.2%) · 8/8 E2E |
+| **Current Default (`e51828e9` Wave-2 + patches 1–4)** | **`116.5 tok/s`** | **`130.4 tok/s`** | **`222.9`** | **`281.6`** | **`412.7`** | **`605.3`** | **`5,163`** *(up to **`6,148`** @ 32K)* | **5/5 A/B · 5/5 needles (4K–64K) · All GPU tests** |
+| **Total Gain vs Initial / Stock `55b0a630`** | **`+64.0%` / `+35.4%`** | **`+53.0%` / `+31.0%`** | **`+153.0%` / `+20.9%`** | **`+45.0%`** | — | — | **`+107.6%` / `+87.8%`** | **Zero degradation** |
 
-### Workload Breakdown (`reasoning_effort=max`, `temp=1.0`)
-- **Math (`max`):** **`140.2–146.3 tok/s`** (greedy: `138.2 tok/s`)
-- **Code (`max`):** **`101.1–105.2 tok/s`** (greedy: `109.8–113.5 tok/s`)
-- **Prose (`max`):** **`94.3–96.7 tok/s`**
-- **Per-user under concurrency:** `55.0 tok/s/user` @ `B=4` · `35.4 tok/s/user` @ `B=8` · `22.6 tok/s/user` @ `B=16` · `16.9 tok/s/user` @ `B=32`
+### Workload Breakdown (`e51828e9` + patches 1–4, `reasoning_effort=max`)
+- **Math (`max`):** **`145.3 tok/s`** stoch (greedy: **`146.5 tok/s`**)
+- **Code (`max`):** **`105.8 tok/s`** stoch (greedy: **`114.3 tok/s`**)
+- **Prose (`max`):** **`98.5 tok/s`** stoch
+- **Per-user under concurrency:** `55.7 tok/s/user` @ `B=4` · `35.2 tok/s/user` @ `B=8` · `25.8 tok/s/user` @ `B=16` · `18.9 tok/s/user` @ `B=32`
+- **Cold prefill sweep (`needle=True` on all):** `4.4K`: **`5,076 tok/s`** (`0.86 s`) · `17.4K`: **`6,069 tok/s`** (`2.86 s`) · `34.7K`: **`6,148 tok/s`** (`5.64 s`) · `69.2K`: **`5,768 tok/s`** (`12.00 s`)
 
 ---
 
@@ -104,7 +108,7 @@ Raw JSON logs are included in [`benchmarks/`](benchmarks/).
 
 ### 4. Start the OpenAI-compatible server (`mistral-5-nano`, default `max` thinking)
 ```bash
-# Default high-speed mode (112–116 tok/s stoch, 124 tok/s greedy, 220/283/361/541 tok/s B=4..32):
+# Default high-speed mode (116.5 tok/s stoch, 130.4 tok/s greedy, 223/282/413/605 tok/s B=4..32, 5.1–6.1K prefill):
 ./start.sh
 
 # Or 100% lossless trunk mode (99.3 tok/s stoch, 113.6 tok/s greedy, 541 tok/s B=32):
