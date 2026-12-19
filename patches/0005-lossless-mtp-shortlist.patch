@@ -1,0 +1,153 @@
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index cf3a6e2..cd2b97c 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -198,7 +198,7 @@ void BatchStepRunner::enqueue_mtp_graph(int32_t commit_count, int32_t depth, int
+     auto& ws              = rt_.ws();
+     auto& st              = rt_.state();
+     auto& fwd             = rt_.forward();
+-    const int32_t v_local = kVocab / rt_.tp_size();
++    const int32_t v_local = fwd.mtp_vocab_local();
+     const int32_t v_off   = rt_.tp_rank() * v_local;
+ 
+     step_mtp_prep(mtp_in_mapped_, mtp_in_dev_, slot_token_counts_dev_, st.block_tables_dev(),
+@@ -347,7 +347,7 @@ void BatchStepRunner::enqueue_mtp_batch_graph(int32_t B_bucket, int32_t nt_w, in
+     auto& st                = rt_.state();
+     auto& fwd               = rt_.forward();
+     const int32_t max_pages = st.max_pages_per_seq();
+-    const int32_t v_local   = kVocab / rt_.tp_size();
++    const int32_t v_local   = fwd.mtp_vocab_local();
+     const int32_t v_off     = rt_.tp_rank() * v_local;
+     const k::LocalTopKEntry* peer = (rt_.tp_size() == 2) ? mtp_peer_topk_dev_ : nullptr;
+ 
+diff --git a/src/model/forward.cpp b/src/model/forward.cpp
+index adbd5c4..9da364a 100644
+--- a/src/model/forward.cpp
++++ b/src/model/forward.cpp
+@@ -582,14 +582,38 @@ void Forward::lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* log
+     dense(hidden, rows, ctx_.weights->lm_head(), k::linear_store_f32(logits, tiles), s);
+ }
+ 
++std::int32_t Forward::mtp_vocab_local() const noexcept {
++    const std::int32_t sv = ctx_.weights->mtp_vocab_local();
++    return (sv > 0) ? sv : (kVocab / ctx_.tp_size);
++}
++
+ void Forward::mtp_lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits,
+                           cudaStream_t s) {
+     if (rows <= 0) return;
+-    const auto& fp4 = ctx_.weights->mtp_lm_head();
+     static const std::int32_t fp4_max_rows = []() {
+         const char* v = std::getenv("CHONKENGINE_NVFP4_DRAFT_MAX_ROWS");
+         return (v && *v) ? static_cast<std::int32_t>(std::atoi(v)) : 4;
+     }();
++    const auto& sh = ctx_.weights->mtp_lm_head_short();
++    if (sh.valid()) {
++        static const bool force_fp8 = []() {
++            const char* v = std::getenv("CHONKENGINE_MTP_SHORTLIST_FP8");
++            return v && v[0] == '1';
++        }();
++        if (!force_fp8 && sh.is_nvfp4() && rows <= fp4_max_rows) {
++            k::linear_nvfp4(hidden, rows, sh.nvfp4, k::linear_store_f32(logits), s);
++        } else if (sh.is_mxfp8()) {
++            Workspace& ws = *ctx_.ws;
++            k::linear_mxfp8(hidden, rows, sh.mxfp8, k::linear_store_f32(logits), ws.linear_ws,
++                            ws.linear_ws_bytes, s, ctx_.mxfp8_path);
++        } else {
++            Workspace& ws = *ctx_.ws;
++            k::linear_bf16(hidden, rows, sh.bf16, k::linear_store_f32(logits), ctx_.cublas,
++                           ws.linear_ws, ws.linear_ws_bytes, s);
++        }
++        return;
++    }
++    const auto& fp4 = ctx_.weights->mtp_lm_head();
+     if (fp4.codes != nullptr && rows <= fp4_max_rows) {
+         k::linear_nvfp4(hidden, rows, fp4, k::linear_store_f32(logits), s);
+     } else {
+diff --git a/src/model/forward.h b/src/model/forward.h
+index dc22a0b..1c5c4bd 100644
+--- a/src/model/forward.h
++++ b/src/model/forward.h
+@@ -88,6 +88,7 @@ public:
+     void lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits, cudaStream_t s,
+                  const kernels::HeadTiles* tiles = nullptr);
+     void mtp_lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits, cudaStream_t s);
++    [[nodiscard]] std::int32_t mtp_vocab_local() const noexcept;
+ 
+     // Run one built-in MTP step (mtp_layers.0):
+     //   tokens [T] + prev_hidden [T][3072] at `positions` -> post-mtp_norm hidden in ws.mtp_hid.
+diff --git a/src/model/weights.cpp b/src/model/weights.cpp
+index 6cbabfb..fb0dc25 100644
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -481,6 +481,15 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     const bool use_nvfp4_gdp       = use_mxfp8_gdp && env_on("CHONKENGINE_NVFP4_GDP", true);
+     const bool use_nvfp4_shared    = use_mxfp8_scaled && env_on("CHONKENGINE_NVFP4_SHARED", true);
+     const bool has_mtp          = options.load_mtp && model.contains("mtp_linear.weight");
++    const std::int32_t mtp_shortlist_vocab = [&]() -> std::int32_t {
++        if (!has_mtp) return 0;
++        const char* v = std::getenv("CHONKENGINE_MTP_SHORTLIST");
++        const std::int32_t req = (v && *v) ? static_cast<std::int32_t>(std::atoi(v)) : 65536;
++        if (req <= 0 || req >= kVocab) return 0;
++        const std::int32_t align = tp * 128;
++        const std::int32_t sv = std::max<std::int32_t>(align, (req / align) * align);
++        return (sv < kVocab) ? sv : 0;
++    }();
+ 
+     ModelWeights w;
+     w.tp_size_ = tp;
+@@ -491,7 +500,14 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+         w.readout_logit_ = bd.alloc_f32(kStreams);
+         w.final_norm_    = bd.alloc_f32(kHidden);
+         w.lm_head_       = bd.alloc_dense(kVocab / tp, kHidden, use_mxfp8_head);
+-        if (has_mtp && use_nvfp4_draft) w.mtp_lm_head_ = bd.alloc_nvfp4(kVocab / tp, kHidden);
++        if (has_mtp && mtp_shortlist_vocab > 0) {
++            w.mtp_vocab_local_   = mtp_shortlist_vocab / tp;
++            w.mtp_lm_head_short_ = bd.alloc_dense(w.mtp_vocab_local_, kHidden, use_mxfp8_head,
++                                                  use_nvfp4_draft);
++        } else {
++            w.mtp_vocab_local_ = kVocab / tp;
++            if (has_mtp && use_nvfp4_draft) w.mtp_lm_head_ = bd.alloc_nvfp4(kVocab / tp, kHidden);
++        }
+ 
+         for (int b = 0; b < kLayers; ++b) {
+             BlockWeights& L = w.layers_[static_cast<std::size_t>(b)];
+@@ -615,7 +631,15 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+         stg.ensure(static_cast<std::size_t>(v_local) * kHidden);
+         read_bf16_slice(model, "output.weight", r * v_local, v_local, 0, kHidden, stg.host_bf16.data());
+         upload_dense_mat(stg.host_bf16.data(), nullptr, w.lm_head_, stg, stream, w.stats_);
+-        if (w.mtp_lm_head_.codes != nullptr) {
++        if (w.mtp_lm_head_short_.valid()) {
++            const std::int32_t sv_local = w.mtp_vocab_local_;
++            if (r > 0) {
++                read_bf16_slice(model, "output.weight", r * sv_local, sv_local, 0, kHidden,
++                                stg.host_bf16.data());
++            }
++            upload_dense_mat(stg.host_bf16.data(), nullptr, w.mtp_lm_head_short_, stg, stream,
++                             w.stats_);
++        } else if (w.mtp_lm_head_.codes != nullptr) {
+             k::quantize_bf16_to_nvfp4_auto(static_cast<const __nv_bfloat16*>(stg.bf16_buf.p),
+                                            w.mtp_lm_head_.n, w.mtp_lm_head_.k,
+                                            const_cast<std::uint8_t*>(w.mtp_lm_head_.codes),
+diff --git a/src/model/weights.h b/src/model/weights.h
+index f5f4349..db292d4 100644
+--- a/src/model/weights.h
++++ b/src/model/weights.h
+@@ -151,6 +151,8 @@ public:
+     [[nodiscard]] const F32Weight& final_norm() const noexcept { return final_norm_; }
+     [[nodiscard]] const DenseWeight& lm_head() const noexcept { return lm_head_; }
+     [[nodiscard]] const kernels::Nvfp4Weight& mtp_lm_head() const noexcept { return mtp_lm_head_; }
++    [[nodiscard]] const DenseWeight& mtp_lm_head_short() const noexcept { return mtp_lm_head_short_; }
++    [[nodiscard]] std::int32_t mtp_vocab_local() const noexcept { return mtp_vocab_local_; }
+     [[nodiscard]] const MtpWeights& mtp() const noexcept { return mtp_; }
+     [[nodiscard]] const EmbeddingTable& embedding() const noexcept { return embedding_; }
+     [[nodiscard]] bool has_mtp() const noexcept { return mtp_.loaded; }
+@@ -175,6 +177,8 @@ private:
+     F32Weight final_norm_;
+     DenseWeight lm_head_;
+     kernels::Nvfp4Weight mtp_lm_head_{};
++    DenseWeight mtp_lm_head_short_{};
++    std::int32_t mtp_vocab_local_ = 0;
+     MtpWeights mtp_;
+     EmbeddingTable embedding_;
+     int tp_size_ = 1;
