@@ -2,7 +2,7 @@
 # Launch Mistral 5 Nano (NemoChonk-Nano-95B-A7B Uncensored or Official) on 2x NVIDIA DGX Spark
 # using chonkengine-dual-sparks (TP=2 over dual-rail 200GbE ConnectX-7 RoCEv2)
 # with MSE-clipped NVFP4 (GDP + Shared Experts + MTP draft), T<=32 MoE/WideRes concurrency,
-# dynamic per-request MTP depth, auto-nomtp at B>=4, and default max thinking.
+# dynamic per-request MTP depth, auto-nomtp at B>=17, bit-exact LBF12 + Sparse-W2, and default max thinking.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -34,6 +34,8 @@ AUTO_NOMTP_MIN_B="${CHONKENGINE_AUTO_NOMTP_MIN_B:-17}"
 MTP_SHORTLIST="${CHONKENGINE_MTP_SHORTLIST:-65536}"
 MTP_SHORTLIST_FP8="${CHONKENGINE_MTP_SHORTLIST_FP8:-0}"
 LBF12="${CHONKENGINE_LBF12:-1}"
+SPARSE_W2="${CHONKENGINE_SPARSE_W2:-1}"
+SPARSE_W2_MAX_CNT="${CHONKENGINE_SPARSE_W2_MAX_CNT:-32}"
 MALLOC_MMAP_THRESHOLD_="${MALLOC_MMAP_THRESHOLD_:-65536}"
 MALLOC_TRIM_THRESHOLD_="${MALLOC_TRIM_THRESHOLD_:-131072}"
 TP_MASTER="${TP_MASTER:-192.168.100.1}"
@@ -79,6 +81,8 @@ ENV_ARGS=(
   "CHONKENGINE_MTP_SHORTLIST=$MTP_SHORTLIST"
   "CHONKENGINE_MTP_SHORTLIST_FP8=$MTP_SHORTLIST_FP8"
   "CHONKENGINE_LBF12=$LBF12"
+  "CHONKENGINE_SPARSE_W2=$SPARSE_W2"
+  "CHONKENGINE_SPARSE_W2_MAX_CNT=$SPARSE_W2_MAX_CNT"
   "MALLOC_MMAP_THRESHOLD_=$MALLOC_MMAP_THRESHOLD_"
   "MALLOC_TRIM_THRESHOLD_=$MALLOC_TRIM_THRESHOLD_"
 )
@@ -120,7 +124,7 @@ RANK1_ARGS=(
 TASKSET_PREFIX=()
 [ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/g:$DYN_GREEDY, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/g:$DYN_GREEDY, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
 nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
 echo $! > "$LOG_DIR/rank0.pid"
 

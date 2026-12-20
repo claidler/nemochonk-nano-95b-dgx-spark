@@ -1,0 +1,94 @@
+{
+  "label": "same_bin_ctrl_sw2_0",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 533.9,
+      "decode_tps": 109.62,
+      "total_s": 7.54
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 85.1,
+      "decode_tps": 164.97,
+      "total_s": 4.74
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 92.7,
+      "decode_tps": 105.43,
+      "total_s": 7.38
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 85.8,
+      "decode_tps": 126.28,
+      "total_s": 6.17
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 86.2,
+      "decode_tps": 164.93,
+      "total_s": 4.74
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** is cut to the deepest possible cuts for a particular lock. Striking it makes the lock"
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 10.77,
+    "agg_tps": 285.3,
+    "per_user_tps": 35.66
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 9.57,
+    "agg_tps": 213.96,
+    "per_user_tps": 53.49
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 755.1,
+    "prefill_tps": 5166.3,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 126.67,
+    "greedy_max_avg_tps": 145.61,
+    "batch4_agg_tps": 213.96,
+    "batch8_agg_tps": 285.3,
+    "prefill_tps": 5166.3,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}

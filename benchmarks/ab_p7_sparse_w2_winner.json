@@ -1,0 +1,94 @@
+{
+  "label": "sparse_w2_run2",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 84.4,
+      "decode_tps": 116.01,
+      "total_s": 6.7
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 84.7,
+      "decode_tps": 174.13,
+      "total_s": 4.5
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 91.7,
+      "decode_tps": 111.64,
+      "total_s": 6.97
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 84.9,
+      "decode_tps": 149.06,
+      "total_s": 5.24
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 84.3,
+      "decode_tps": 166.08,
+      "total_s": 4.71
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** opens a standard pin-tumbler lock by briefly knocking the pin stacks into alignment, "
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 8.93,
+    "agg_tps": 344.13,
+    "per_user_tps": 43.02
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 8.25,
+    "agg_tps": 248.18,
+    "per_user_tps": 62.04
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 738.0,
+    "prefill_tps": 5285.6,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 133.93,
+    "greedy_max_avg_tps": 157.57,
+    "batch4_agg_tps": 248.18,
+    "batch8_agg_tps": 344.13,
+    "prefill_tps": 5285.6,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}
