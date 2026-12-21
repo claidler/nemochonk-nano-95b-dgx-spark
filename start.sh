@@ -28,6 +28,7 @@ NVFP4_SHARED="${CHONKENGINE_NVFP4_SHARED:-1}"
 NVFP4_TRUNK_MAX_T="${CHONKENGINE_NVFP4_TRUNK_MAX_T:-8}"
 MOE_DECODE_MAX_T="${CHONKENGINE_MOE_DECODE_MAX_T:-32}"
 AUTO_DYNAMIC_MTP="${CHONKENGINE_AUTO_DYNAMIC_MTP:-1}"
+DYN_POLICY="${CHONKENGINE_DYN_POLICY:-mbx}"
 DYN_GREEDY="${CHONKENGINE_DYN_GREEDY:-1}"
 BLOCK_VERIFY="${CHONKENGINE_BLOCK_VERIFY:-1}"
 AUTO_NOMTP_MIN_B="${CHONKENGINE_AUTO_NOMTP_MIN_B:-16}"
@@ -55,13 +56,40 @@ LOG_DIR="$DIR/logs"
 
 mkdir -p "$LOG_DIR"
 
-# Ensure jumbo frames (MTU 9000) on dual-rail 200GbE ConnectX-7 RoCEv2 links
+# Ensure jumbo frames (MTU 9000) and vm.compaction_proactiveness=0 on both Sparks
+# (leaving compaction_proactiveness at default 20 causes 4-5s UMA stalls every ~37s = ~10% throughput drop).
 sudo -n ip link set dev "$IFACE_A" mtu 9000 2>/dev/null || true
 sudo -n ip link set dev "$IFACE_B" mtu 9000 2>/dev/null || true
-ssh -n -o BatchMode=yes "$WORKER_HOST" "sudo -n ip link set dev '$IFACE_A' mtu 9000 2>/dev/null || true; sudo -n ip link set dev '$IFACE_B' mtu 9000 2>/dev/null || true" || true
+[ "$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo 0)" = "0" ] || sudo -n sysctl -w vm.compaction_proactiveness=0 >/dev/null 2>&1 || true
+ssh -n -o BatchMode=yes "$WORKER_HOST" "sudo -n ip link set dev '$IFACE_A' mtu 9000 2>/dev/null || true; sudo -n ip link set dev '$IFACE_B' mtu 9000 2>/dev/null || true; [ \"\$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo 0)\" = 0 ] || sudo -n sysctl -w vm.compaction_proactiveness=0 >/dev/null 2>&1 || true" || true
 
-# Stop any prior instance first
+H_CP="$(cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo '?')"
+W_CP="$(ssh -n -o BatchMode=yes "$WORKER_HOST" "cat /proc/sys/vm/compaction_proactiveness 2>/dev/null || echo '?'" || echo '?')"
+if [ "$H_CP" != "0" ] || [ "$W_CP" != "0" ]; then
+  echo "WARNING: vm.compaction_proactiveness is head=$H_CP worker=$W_CP (want 0) — run ./tune-host.sh to avoid periodic UMA stalls." >&2
+fi
+
+# Auto-probe live RoCEv2 IPv4 GID index per box (can shift e.g. 3 -> 4 after reboot/link flap); falls back to TP_GID.
+GID_PROBE='hca=$1; ifc=$2; p=/sys/class/infiniband/$hca/ports/1; best=""
+for i in $(ls "$p/gids" 2>/dev/null | sort -n); do
+  g=$(cat "$p/gids/$i" 2>/dev/null); t=$(cat "$p/gid_attrs/types/$i" 2>/dev/null); n=$(cat "$p/gid_attrs/ndevs/$i" 2>/dev/null)
+  case "$g" in 0000:0000:0000:0000:0000:ffff:*) case "$t" in *v2*)
+    [ "$n" = "$ifc" ] && { echo "$i"; exit 0; }; [ -z "$best" ] && best=$i;; esac;; esac
+done; [ -n "$best" ] && echo "$best"; true'
+HEAD_GID="$(bash -c "$GID_PROBE" _ "$TP_RAIL_A" "$IFACE_A" 2>/dev/null || true)"
+WORKER_GID="$(ssh -n -o BatchMode=yes "$WORKER_HOST" "bash -c $(printf '%q' "$GID_PROBE") _ $(printf '%q' "$TP_RAIL_A") $(printf '%q' "$IFACE_A")" 2>/dev/null || true)"
+HEAD_GID="${HEAD_GID:-$TP_GID}"
+WORKER_GID="${WORKER_GID:-$TP_GID}"
+
+# Stop any prior instance first and wait briefly if UMA GPU memory is still reclaiming.
 "$DIR/stop.sh" >/dev/null 2>&1 || true
+for _w in $(seq 1 12); do
+  HM="$(free -g | awk '/^Mem:/{print $7}')"
+  WM="$(ssh -n -o BatchMode=yes "$WORKER_HOST" "free -g | awk '/^Mem:/{print \$7}'" 2>/dev/null || echo 100)"
+  if [ "${HM:-0}" -ge 85 ] && [ "${WM:-0}" -ge 85 ]; then break; fi
+  [ "$_w" = "1" ] && echo "Waiting for UMA memory reclamation (head=${HM}G worker=${WM}G, want >=85G)..."
+  sleep 5
+done
 
 # Evict checkpoint safetensors from Linux page cache on both Sparks (rootless POSIX_FADV_DONTNEED)
 # so unified GPU allocations receive free pages without UMA stall or phantom OOM on restarts.
@@ -78,6 +106,7 @@ ENV_ARGS=(
   "CHONKENGINE_NVFP4_TRUNK_MAX_T=$NVFP4_TRUNK_MAX_T"
   "CHONKENGINE_MOE_DECODE_MAX_T=$MOE_DECODE_MAX_T"
   "CHONKENGINE_AUTO_DYNAMIC_MTP=$AUTO_DYNAMIC_MTP"
+  "CHONKENGINE_DYN_POLICY=$DYN_POLICY"
   "CHONKENGINE_DYN_GREEDY=$DYN_GREEDY"
   "CHONKENGINE_BLOCK_VERIFY=$BLOCK_VERIFY"
   "CHONKENGINE_AUTO_NOMTP_MIN_B=$AUTO_NOMTP_MIN_B"
@@ -106,7 +135,6 @@ COMMON_ARGS=(
   --tp-port "$TP_PORT"
   --tp-rail-a "$TP_RAIL_A"
   --tp-rail-b "$TP_RAIL_B"
-  --tp-gid "$TP_GID"
 )
 [ "$FP8_GDP" = "1" ] && COMMON_ARGS+=(--fp8-gdp)
 [ "$FP8_LM_HEAD" = "1" ] && COMMON_ARGS+=(--fp8-lm-head)
@@ -115,6 +143,7 @@ COMMON_ARGS=(
 RANK0_ARGS=(
   "${COMMON_ARGS[@]}"
   --tp-rank 0
+  --tp-gid "$HEAD_GID"
   --model-id "$MODEL_ID"
   --host "$HOST"
   --port "$PORT"
@@ -125,12 +154,13 @@ RANK0_ARGS=(
 RANK1_ARGS=(
   "${COMMON_ARGS[@]}"
   --tp-rank 1
+  --tp-gid "$WORKER_GID"
 )
 
 TASKSET_PREFIX=()
 [ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/g:$DYN_GREEDY, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/$DYN_POLICY/g:$DYN_GREEDY, gid=$HEAD_GID/$WORKER_GID, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
 nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
 echo $! > "$LOG_DIR/rank0.pid"
 

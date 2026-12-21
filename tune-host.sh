@@ -16,18 +16,20 @@ tune_one() {
     [ -w "$g" ] && echo performance | sudo -n tee "$g" >/dev/null || true
   done
   sudo -n sysctl -w vm.compaction_proactiveness=0 >/dev/null 2>&1 || true
+  printf "vm.compaction_proactiveness = 0\n" | sudo -n tee /etc/sysctl.d/99-dgx-spark-llm.conf >/dev/null 2>&1 || true
   ip -br link show "$IFACE_A" "$IFACE_B" 2>/dev/null || true
 }
 
 tune_one "head ($(hostname))"
 if [ -n "$WORKER_HOST" ]; then
-  ssh -o BatchMode=yes "$WORKER_HOST" "
+  ssh -n -o BatchMode=yes "$WORKER_HOST" "
     sudo -n ip link set dev '$IFACE_A' mtu 9000 2>/dev/null || true
     sudo -n ip link set dev '$IFACE_B' mtu 9000 2>/dev/null || true
     for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
       [ -w \"\$g\" ] && echo performance | sudo -n tee \"\$g\" >/dev/null || true
     done
     sudo -n sysctl -w vm.compaction_proactiveness=0 >/dev/null 2>&1 || true
+    printf 'vm.compaction_proactiveness = 0\n' | sudo -n tee /etc/sysctl.d/99-dgx-spark-llm.conf >/dev/null 2>&1 || true
     ip -br link show '$IFACE_A' '$IFACE_B' 2>/dev/null || true
   "
 fi
