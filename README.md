@@ -54,16 +54,17 @@ Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2
 | `e51828e9` + patches 1–7 (`+Sparse-W2`) | `132.1–133.9 tok/s` | `157.6–158.2 tok/s` | `246.6–248.2` | `336.7–344.1` | `451.0` | `650.5` | `5,196–5,286` | 9/9 E2E · 5/5 A/B · 4/4 needles |
 | `e51828e9` + patches 1–8 (`+Q6 lm_head/DSA/DenseFFN` + `nomtp=16`, EMA dyn MTP) | `140.1–141.4 tok/s` | `153.9–158.2 tok/s` | `243.2–248.2` | `338.5–344.1` | `469.7` | `651.7` | `5,191–5,286` *(up to `6,145` @ 32K)* | 156/174 (89.66%) · 9/9 E2E · 5/5 A/B · 4/4 needles |
 | `e51828e9` + patches 1–9 (`+Windowed Dynamic MTP`) | `141.0–145.2 tok/s` *(4-prompt: `144.2`)* | `160.0–160.9 tok/s` | `244.7–249.2` | `332.8–344.1` | `469.7` | `651.7` | `5,228–5,331` *(up to `6,174` @ 32K)* | `156/174 (89.66%)` · 9/9 E2E · 5/5 A/B |
-| **Current Default (`e51828e9` + patches 1–10: `+Q2-Screen Exact-BF16 lm_head` + `NVFP4_TRUNK_MAX_T=4`)** | **`147.0–151.4 tok/s`** *(4-prompt: **`149.9–150.0`**)* | **`159.9–162.6 tok/s`** | **`241.1–245.2`** | **`338.3–346.0`** | **`469.7`** | **`651.7`** | **`5,191–5,331`** *(up to **`6,174`** @ 32K)* | **`160/174 (91.95%)` · 9/9 E2E · 5/5 A/B** |
-| **Total Gain vs Initial / Stock `55b0a630`** | **`+113.0%` / `+76.0%`** | **`+87.6%` / `+60.6%`** | **`+178.3%` / `+33.0%`** | **`+78.2%`** | — | — | **`+114.4%` / `+93.9%`** | **`+4` tasks (+2.3 pp) vs MXFP8** |
+| `e51828e9` + patches 1–10 (`kernel 6.17` / `driver 580.173`) | `147.0–151.4 tok/s` *(4-prompt: `150.0`)* | `159.9–162.6 tok/s` | `241.1–245.2` | `338.3–346.0` | `469.7` | `651.7` | `5,191–5,331` *(up to `6,174` @ 32K)* | `160/174 (91.95%)` · 9/9 E2E · 5/5 A/B |
+| **Current Default (`e51828e9` + patches 1–10 + `kernel 7.0.0-1027` / `driver 580.196.07`)** | **`154.5–161.8 tok/s`** *(4-prompt: **`160.5`**)* | **`170.0–170.8 tok/s`** | **`259.5–269.3`** | **`360.8–362.2`** | **`473.0`** | **`683.2`** | **`5,083–5,267`** *(up to **`6,122`** @ 32K)* | **`160/174 (91.95%)` · 9/9 E2E · 5/5 A/B** |
+| **Total Gain vs Initial / Stock `55b0a630`** | **`+127.7%` / `+88.1%`** | **`+100.4%` / `+71.6%`** | **`+205.6%` / `+46.0%`** | **`+86.5%`** | — | — | **`+111.8%` / `+91.6%`** | **`+4` tasks (+2.3 pp) vs MXFP8** |
 
-### Workload Breakdown (`e51828e9` + patches 1–10, `reasoning_effort=max`)
-- **Math (`max`):** **`187.1–194.7 tok/s`** stoch (greedy: **`177.2–177.9 tok/s`**)
-- **Code (`max`):** **`131.5–131.8 tok/s`** stoch (greedy: **`142.3–142.6 tok/s`**)
-- **JSON (`max`):** **`146.0–146.2 tok/s`** stoch (`acc_len = 1.93`)
-- **Prose (`max`):** **`122.4–127.7 tok/s`** stoch (`~83–88 ms` short TTFT, **`+10.5%`** vs Patch 0009)
-- **Per-user under concurrency:** `60.3–61.3 tok/s/user` @ `B=4` · `42.3–43.2 tok/s/user` @ `B=8` · `29.4 tok/s/user` @ `B=16` · `20.4 tok/s/user` @ `B=32`
-- **Cold prefill sweep (`needle=True` on all):** `4.4K`: **`5,109 tok/s`** (`0.86 s`) · `17.4K`: **`6,118 tok/s`** (`2.84 s`) · `34.7K`: **`6,174 tok/s`** (`5.61 s`) · `69.2K`: **`5,813 tok/s`** (`11.91 s`)
+### Workload Breakdown (`e51828e9` + patches 1–10, `kernel 7.0.0-1027` / `driver 580.196.07`, `reasoning_effort=max`)
+- **Math (`max`):** **`189.0–206.7 tok/s`** stoch (greedy: **`187.8–188.9 tok/s`**)
+- **Code (`max`):** **`139.7–141.2 tok/s`** stoch (greedy: **`152.2–152.7 tok/s`**)
+- **JSON (`max`):** **`156.8 tok/s`** stoch (`acc_len = 1.93`)
+- **Prose (`max`):** **`135.0–137.4 tok/s`** stoch (`~83–88 ms` short TTFT)
+- **Per-user under concurrency:** `64.9–67.3 tok/s/user` @ `B=4` · `45.1–45.3 tok/s/user` @ `B=8` · `29.6 tok/s/user` @ `B=16` · `21.3 tok/s/user` @ `B=32`
+- **Cold prefill sweep (`needle=True` on all):** `4.4K`: **`5,083 tok/s`** (`0.86 s`) · `17.4K`: **`6,079 tok/s`** (`2.86 s`) · `34.7K`: **`6,122 tok/s`** (`5.66 s`) · `69.2K`: **`5,762 tok/s`** (`12.02 s`)
 
 ---
 
@@ -139,7 +140,7 @@ Raw JSON logs are included in [`benchmarks/`](benchmarks/).
 
 ### 4. Start the OpenAI-compatible server (`mistral-5-nano`, default `max` thinking)
 ```bash
-# Default high-speed mode (141–145 tok/s stoch, 160 tok/s greedy, 245–249/340–344/470/652 tok/s B=4..32, 5.2–6.1K prefill):
+# Default high-speed mode (155–162 tok/s stoch, 170–171 tok/s greedy, 260–269/361–362/473/683 tok/s B=4..32, 5.1–6.1K prefill on kernel 7.0.0-1027 / driver 580.196.07):
 ./start.sh
 
 # Or 100% lossless trunk mode (99.3 tok/s stoch, 113.6 tok/s greedy, 541 tok/s B=32):
