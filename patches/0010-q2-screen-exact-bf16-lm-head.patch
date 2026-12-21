@@ -1,0 +1,901 @@
+diff --git a/src/kernels/linear/linear.h b/src/kernels/linear/linear.h
+index 53d9c93..5870e8a 100644
+--- a/src/kernels/linear/linear.h
++++ b/src/kernels/linear/linear.h
+@@ -9,6 +9,7 @@
+ #include "kernels/head/head_tiles.h"
+ 
+ #include <cuda_bf16.h>
++#include <cuda_fp16.h>
+ #include <cuda_runtime.h>
+ 
+ #include <cstddef>
+@@ -171,4 +172,28 @@ void quantize_bf16_to_q6_auto(const __nv_bfloat16* src, std::int32_t n, std::int
+                               std::uint8_t* scales_out, float* row_scales_out,
+                               cudaStream_t stream);
+ 
++// Group-64 asymmetric MSE-clipped 2-bit weight (2.5 bits/wt: 64x2b codes + FP16 scale & offset).
++// Used for coarse-to-fine target lm_head screening followed by exact MXFP8 rescoring.
++struct Q2Weight {
++    const std::uint8_t* codes = nullptr;  // [n][k/4] packed 2-bit codes (16 codes per uint32)
++    const __half2* scales     = nullptr;  // [n][k/64] FP16 (step, offset) per 64-element group
++    std::int32_t n            = 0;
++    std::int32_t k            = 0;
++};
++
++void quantize_bf16_to_q2_auto(const __nv_bfloat16* src, std::int32_t n, std::int32_t k,
++                              std::uint8_t* codes_out, __half2* scales_out, cudaStream_t stream);
++
++void linear_q2_screen_mxfp8_rescore(const __nv_bfloat16* x, std::int32_t tokens,
++                                    const Q2Weight& q2, const Mxfp8Weight& exact,
++                                    float* logits, const HeadTiles* tiles, float margin,
++                                    void* workspace, std::size_t workspace_bytes,
++                                    cudaStream_t stream);
++
++void linear_q2_screen_bf16_rescore(const __nv_bfloat16* x, std::int32_t tokens,
++                                   const Q2Weight& q2, const Bf16Weight& exact,
++                                   float* logits, const HeadTiles* tiles, float margin,
++                                   void* workspace, std::size_t workspace_bytes,
++                                   cudaStream_t stream);
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/mxfp8_kernels.cu b/src/kernels/linear/mxfp8_kernels.cu
+index 9b320a8..aacea59 100644
+--- a/src/kernels/linear/mxfp8_kernels.cu
++++ b/src/kernels/linear/mxfp8_kernels.cu
+@@ -1528,4 +1528,492 @@ void linear_q6(const __nv_bfloat16* x, std::int32_t tokens, const Q6Weight& weig
+     throw std::invalid_argument("linear_q6: unsupported epilogue");
+ }
+ 
++namespace {
++
++constexpr int kQ2MaxCands = 1024;
++constexpr int kQ2HistBins = 24;  // 0.5-logit bins covering [0.0, 12.0] below max
++
++__device__ __forceinline__ uint2 ld_q2_u2(const void* p) {
++    uint2 v;
++    asm volatile("ld.global.nc.L1::no_allocate.L2::256B.v2.u32 {%0,%1}, [%2];"
++                 : "=r"(v.x), "=r"(v.y)
++                 : "l"(p));
++    return v;
++}
++
++__device__ __forceinline__ __half2 unpack_q2_h2(std::uint32_t bits4) {
++    const std::uint32_t u      = 0x64006400u | (bits4 & 3u) | ((bits4 & 12u) << 14);
++    const std::uint32_t bias_u = 0x64006400u;
++    return __hsub2(*reinterpret_cast<const __half2*>(&u),
++                   *reinterpret_cast<const __half2*>(&bias_u));
++}
++
++template <int Tokens, int RowsPerWarp, int RowWarps, bool FullTokens>
++__global__ __launch_bounds__(RowWarps * 32) void q2_screen_gemv_kernel(
++    const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ codes,
++    const __half2* __restrict__ scales, std::int32_t n, std::int32_t k,
++    std::int32_t live_tokens, float* __restrict__ logits, const HeadTiles* tiles) {
++    if constexpr (FullTokens) live_tokens = Tokens;
++    const int warp = static_cast<int>(threadIdx.x) >> 5;
++    const int lane = static_cast<int>(threadIdx.x) & 31;
++    const std::int32_t row0 = (static_cast<std::int32_t>(blockIdx.x) * RowWarps + warp) * RowsPerWarp;
++
++    // Respect HeadTiles grammar skip: write -INF to skipped tiles so Pass 2 ignores them cleanly.
++    if (tiles != nullptr) {
++        const auto* ht = pdl_coherent(tiles);
++        const int first = row0 / HeadTiles::kRows;
++        const int last  = (row0 + RowsPerWarp - 1) / HeadTiles::kRows;
++        bool active = false;
++        for (int tl = first; tl <= last; ++tl) {
++            if (tl < HeadTiles::kTiles && ((ht->bits[tl >> 5] >> (tl & 31)) & 1u)) {
++                active = true;
++                break;
++            }
++        }
++        if (!active) {
++            if (lane == 0) {
++#pragma unroll
++                for (int r = 0; r < RowsPerWarp; ++r) {
++                    const std::int32_t row = row0 + r;
++                    if (row < n) {
++#pragma unroll
++                        for (int t = 0; t < Tokens; ++t) {
++                            if (FullTokens || t < live_tokens) {
++                                logits[static_cast<std::int64_t>(t) * n + row] = -1e30f;
++                            }
++                        }
++                    }
++                }
++            }
++            return;
++        }
++    }
++
++    pdl_trigger();
++    pdl_wait();
++    x = pdl_coherent(x);
++
++    const std::int32_t k_groups = k >> 6;        // 48 for k=3072
++    const std::int32_t k_cbytes = k >> 2;        // 768 for k=3072
++    const int grp_in_warp       = lane >> 1;     // 0..15 (2 lanes per 64-elem group)
++    const int half              = lane & 1;      // 0: [0..31], 1: [32..63]
++
++    float acc[RowsPerWarp][Tokens];
++#pragma unroll
++    for (int r = 0; r < RowsPerWarp; ++r) {
++#pragma unroll
++        for (int t = 0; t < Tokens; ++t) acc[r][t] = 0.0f;
++    }
++
++    for (std::int32_t g = grp_in_warp; g < k_groups; g += 16) {
++        const std::int64_t k_off = static_cast<std::int64_t>(g) * 64 + half * 32;
++
++        // Preload weights for all RowsPerWarp into registers (low register count, coalesced burst).
++        uint2 qw[RowsPerWarp];
++        float2 sof[RowsPerWarp];
++#pragma unroll
++        for (int r = 0; r < RowsPerWarp; ++r) {
++            const std::int32_t row = row0 + r;
++            if (row < n) {
++                qw[r]  = ld_q2_u2(codes + static_cast<std::int64_t>(row) * k_cbytes + g * 16 + half * 8);
++                sof[r] = __half22float2(scales[static_cast<std::int64_t>(row) * k_groups + g]);
++            } else {
++                qw[r]  = make_uint2(0u, 0u);
++                sof[r] = make_float2(0.0f, 0.0f);
++            }
++        }
++
++        // Stream x in 4 micro-chunks of 8 BF16s using packed __hfma2 (2x ALU throughput, low regs!).
++        const __half2 zero_h2 = __float2half2_rn(0.0f);
++        __half2 dot_c[RowsPerWarp][Tokens];
++        __half2 sum_x[Tokens];
++#pragma unroll
++        for (int t = 0; t < Tokens; ++t) {
++            sum_x[t] = zero_h2;
++#pragma unroll
++            for (int r = 0; r < RowsPerWarp; ++r) dot_c[r][t] = zero_h2;
++        }
++
++#pragma unroll
++        for (int u = 0; u < 4; ++u) {
++            const int bit_base = (u & 1) * 16;
++            __half2 x8[Tokens][4];
++#pragma unroll
++            for (int t = 0; t < Tokens; ++t) {
++                if (FullTokens || t < live_tokens) {
++                    const uint4 raw = *reinterpret_cast<const uint4*>(
++                        x + static_cast<std::int64_t>(t) * k + k_off + u * 8);
++                    const __nv_bfloat162* pairs = reinterpret_cast<const __nv_bfloat162*>(&raw);
++#pragma unroll
++                    for (int j = 0; j < 4; ++j) {
++                        const __half2 hv = __float22half2_rn(__bfloat1622float2(pairs[j]));
++                        x8[t][j] = hv;
++                        sum_x[t] = __hadd2(sum_x[t], hv);
++                    }
++                }
++            }
++
++#pragma unroll
++            for (int r = 0; r < RowsPerWarp; ++r) {
++                const std::uint32_t word = (u < 2) ? qw[r].x : qw[r].y;
++#pragma unroll
++                for (int j = 0; j < 4; ++j) {
++                    const __half2 ch = unpack_q2_h2(word >> (bit_base + j * 4));
++#pragma unroll
++                    for (int t = 0; t < Tokens; ++t) {
++                        if (FullTokens || t < live_tokens) {
++                            dot_c[r][t] = __hfma2(ch, x8[t][j], dot_c[r][t]);
++                        }
++                    }
++                }
++            }
++        }
++
++#pragma unroll
++        for (int r = 0; r < RowsPerWarp; ++r) {
++            const std::int32_t row = row0 + r;
++            if (row >= n) continue;
++#pragma unroll
++            for (int t = 0; t < Tokens; ++t) {
++                if (FullTokens || t < live_tokens) {
++                    const float2 dc = __half22float2(dot_c[r][t]);
++                    const float2 sx = __half22float2(sum_x[t]);
++                    acc[r][t] = fmaf(sof[r].x, dc.x + dc.y, fmaf(sof[r].y, sx.x + sx.y, acc[r][t]));
++                }
++            }
++        }
++    }
++
++#pragma unroll
++    for (int r = 0; r < RowsPerWarp; ++r) {
++        const std::int32_t row = row0 + r;
++        if (row >= n) continue;
++#pragma unroll
++        for (int t = 0; t < Tokens; ++t) {
++            if (FullTokens || t < live_tokens) {
++                const float total = warp_sum(acc[r][t]);
++                if (lane == 0) logits[static_cast<std::int64_t>(t) * n + row] = total;
++            }
++        }
++    }
++}
++
++// Pass 2: 1 CTA of 512 threads per token scans logits[t][0..n) (hot in L2), finds row_max,
++// adapts cutoff <= margin so count <= kQ2MaxCands (1024), and emits candidate row IDs.
++__global__ __launch_bounds__(512) void q2_collect_cands_kernel(
++    float* __restrict__ logits, std::int32_t n, float margin, const HeadTiles* tiles,
++    std::int32_t* __restrict__ cand_ids, std::int32_t* __restrict__ cand_cnt) {
++    pdl_trigger();
++    pdl_wait();
++    const int tid = static_cast<int>(threadIdx.x);
++    const int warp = tid >> 5;
++    const int lane = tid & 31;
++    const std::int32_t t = static_cast<std::int32_t>(blockIdx.x);
++    float* row_l = pdl_coherent(logits) + static_cast<std::int64_t>(t) * n;
++
++    // Only mask non-candidates to -INF when no HeadTiles grammar mask is active (all bits 1).
++    __shared__ bool s_mask_tail;
++    if (tid == 0) {
++        bool all_on = true;
++        if (tiles != nullptr) {
++            const auto* ht = pdl_coherent(tiles);
++            for (int w = 0; w < HeadTiles::kWords; ++w) {
++                if (ht->bits[w] != ~0u) { all_on = false; break; }
++            }
++        }
++        s_mask_tail = all_on;
++    }
++
++    // 1. Find row_max
++    float lmax = -1e38f;
++    for (std::int32_t i = tid; i < n; i += 512) {
++        const float v = row_l[i];
++        if (isfinite(v) && v > lmax) lmax = v;
++    }
++    for (int d = 16; d > 0; d >>= 1) {
++        lmax = fmaxf(lmax, __shfl_xor_sync(0xffffffffu, lmax, d));
++    }
++    __shared__ float s_wmax[16];
++    __shared__ int s_hist[kQ2HistBins];
++    __shared__ float s_max;
++    __shared__ float s_cutoff;
++    __shared__ int s_cnt;
++    if (lane == 0) s_wmax[warp] = lmax;
++    if (tid < kQ2HistBins) s_hist[tid] = 0;
++    if (tid == 0) s_cnt = 0;
++    __syncthreads();
++
++    if (tid == 0) {
++        float gmax = -1e38f;
++#pragma unroll
++        for (int w = 0; w < 16; ++w) gmax = fmaxf(gmax, s_wmax[w]);
++        s_max = gmax;
++    }
++    __syncthreads();
++    const float rmax = s_max;
++    if (rmax < -1e29f) {
++        if (tid == 0) cand_cnt[t] = 0;
++        return;
++    }
++
++    // 2. Build 0.5-logit histogram in [0, 12.0] below rmax
++    for (std::int32_t i = tid; i < n; i += 512) {
++        const float v = row_l[i];
++        if (isfinite(v)) {
++            const float diff = rmax - v;
++            if (diff < 12.0f) {
++                int b = static_cast<int>(diff * 2.0f);
++                if (b < 0) b = 0;
++                if (b >= kQ2HistBins) b = kQ2HistBins - 1;
++                atomicAdd(&s_hist[b], 1);
++            }
++        }
++    }
++    __syncthreads();
++
++    if (tid == 0) {
++        int max_bins = static_cast<int>(ceilf(margin * 2.0f));
++        if (max_bins < 1) max_bins = 1;
++        if (max_bins > kQ2HistBins) max_bins = kQ2HistBins;
++        int acc = 0;
++        float cut = 0.5f;
++        for (int b = 0; b < max_bins; ++b) {
++            if (acc + s_hist[b] <= kQ2MaxCands) {
++                acc += s_hist[b];
++                cut = static_cast<float>(b + 1) * 0.5f;
++            } else {
++                if (b == 0) cut = 0.5f;
++                break;
++            }
++        }
++        s_cutoff = cut;
++    }
++    __syncthreads();
++
++    // 3. Collect all candidate rows within [rmax - s_cutoff, rmax] and silence un-rescored tail
++    //    (when no grammar mask is active) so inflated Q2 tail noise can never pollute top-32!
++    const float thresh = rmax - s_cutoff;
++    const bool mask_tail = s_mask_tail;
++    std::int32_t* out_ids = cand_ids + static_cast<std::int64_t>(t) * kQ2MaxCands;
++    for (std::int32_t i = tid; i < n; i += 512) {
++        const float v = row_l[i];
++        if (isfinite(v) && v >= thresh) {
++            const int pos = atomicAdd(&s_cnt, 1);
++            if (pos < kQ2MaxCands) {
++                out_ids[pos] = i;
++            } else if (mask_tail) {
++                row_l[i] = -1e30f;
++            }
++        } else if (mask_tail) {
++            row_l[i] = -1e30f;
++        }
++    }
++    __syncthreads();
++    if (tid == 0) {
++        cand_cnt[t] = (s_cnt < kQ2MaxCands) ? s_cnt : kQ2MaxCands;
++    }
++}
++
++// Pass 3: Exact OCP MXFP8 dot product on ONLY the <= 1024 collected candidate rows per token!
++__global__ __launch_bounds__(256) void mxfp8_rescore_cands_kernel(
++    const __nv_bfloat16* __restrict__ x, const std::uint8_t* __restrict__ codes,
++    const std::uint8_t* __restrict__ scales, std::int32_t n, std::int32_t k,
++    const std::int32_t* __restrict__ cand_ids, const std::int32_t* __restrict__ cand_cnt,
++    float* __restrict__ logits) {
++    pdl_trigger();
++    pdl_wait();
++    const int warp = static_cast<int>(threadIdx.x) >> 5;
++    const int lane = static_cast<int>(threadIdx.x) & 31;
++    const std::int32_t t = static_cast<std::int32_t>(blockIdx.y);
++    const std::int32_t cidx = static_cast<std::int32_t>(blockIdx.x) * 8 + warp;
++
++    const std::int32_t cnt = pdl_coherent(cand_cnt)[t];
++    if (cidx >= cnt) return;
++    const std::int32_t row = pdl_coherent(cand_ids)[static_cast<std::int64_t>(t) * kQ2MaxCands + cidx];
++    if (row < 0 || row >= n) return;
++
++    const __nv_bfloat16* xp = pdl_coherent(x) + static_cast<std::int64_t>(t) * k;
++    const std::int32_t k_blocks = k >> 5;
++    const int blk_in_warp       = lane >> 1;
++    const int half              = lane & 1;
++
++    float acc = 0.0f;
++    for (std::int32_t kb = blk_in_warp; kb < k_blocks; kb += 16) {
++        const std::int64_t k_off = static_cast<std::int64_t>(kb) * 32 + half * 16;
++        const uint4 wv = *reinterpret_cast<const uint4*>(codes + static_cast<std::int64_t>(row) * k + k_off);
++        const float sc = mx::ue8m0_to_f32(scales[static_cast<std::int64_t>(row) * k_blocks + kb]);
++
++        const uint4 xr0 = *reinterpret_cast<const uint4*>(xp + k_off);
++        const uint4 xr1 = *reinterpret_cast<const uint4*>(xp + k_off + 8);
++        const __nv_bfloat162* xp0 = reinterpret_cast<const __nv_bfloat162*>(&xr0);
++        const __nv_bfloat162* xp1 = reinterpret_cast<const __nv_bfloat162*>(&xr1);
++
++        const std::uint32_t ww[4] = {wv.x, wv.y, wv.z, wv.w};
++        float bdot = 0.0f;
++#pragma unroll
++        for (int u = 0; u < 4; ++u) {
++            const std::uint32_t f2_lo = mx::f16x2_from_e4m3x2(static_cast<std::uint16_t>(ww[u] & 0xFFFFu));
++            const std::uint32_t f2_hi = mx::f16x2_from_e4m3x2(static_cast<std::uint16_t>(ww[u] >> 16));
++            const float2 wf0 = __half22float2(*reinterpret_cast<const __half2*>(&f2_lo));
++            const float2 wf1 = __half22float2(*reinterpret_cast<const __half2*>(&f2_hi));
++            const float2 xf0 = __bfloat1622float2(u < 2 ? xp0[2 * u] : xp1[2 * (u - 2)]);
++            const float2 xf1 = __bfloat1622float2(u < 2 ? xp0[2 * u + 1] : xp1[2 * (u - 2) + 1]);
++            bdot = fmaf(wf0.x, xf0.x, bdot);
++            bdot = fmaf(wf0.y, xf0.y, bdot);
++            bdot = fmaf(wf1.x, xf1.x, bdot);
++            bdot = fmaf(wf1.y, xf1.y, bdot);
++        }
++        acc = fmaf(bdot, sc, acc);
++    }
++
++    const float total = warp_sum(acc);
++    if (lane == 0) {
++        logits[static_cast<std::int64_t>(t) * n + row] = total;
++    }
++}
++
++template <int Tokens, int RowsPerWarp>
++void launch_q2_screen_cfg(const __nv_bfloat16* x, std::int32_t tokens, const Q2Weight& q2,
++                          float* logits, const HeadTiles* tiles, cudaStream_t stream) {
++    constexpr int kRowWarps = 8;
++    const int blocks = div_up(q2.n, kRowWarps * RowsPerWarp);
++    if (tokens == Tokens) {
++        CUDA_CHECK(pdl_launch(q2_screen_gemv_kernel<Tokens, RowsPerWarp, kRowWarps, true>,
++                              dim3(blocks), dim3(kRowWarps * 32), 0, stream, x, q2.codes, q2.scales,
++                              q2.n, q2.k, Tokens, logits, tiles));
++    } else {
++        CUDA_CHECK(pdl_launch(q2_screen_gemv_kernel<Tokens, RowsPerWarp, kRowWarps, false>,
++                              dim3(blocks), dim3(kRowWarps * 32), 0, stream, x, q2.codes, q2.scales,
++                              q2.n, q2.k, tokens, logits, tiles));
++    }
++}
++
++}  // namespace
++
++void linear_q2_screen_mxfp8_rescore(const __nv_bfloat16* x, std::int32_t tokens,
++                                    const Q2Weight& q2, const Mxfp8Weight& exact,
++                                    float* logits, const HeadTiles* tiles, float margin,
++                                    void* workspace, std::size_t workspace_bytes,
++                                    cudaStream_t stream) {
++    if (tokens <= 0) return;
++    if ((q2.k & 63) != 0 || q2.n != exact.n || q2.k != exact.k) {
++        throw std::invalid_argument("linear_q2_screen_mxfp8_rescore: invalid dimensions");
++    }
++    const std::size_t cnt_bytes = align256(static_cast<std::size_t>(tokens) * sizeof(std::int32_t));
++    const std::size_t ids_bytes = align256(static_cast<std::size_t>(tokens) * kQ2MaxCands * sizeof(std::int32_t));
++    if (!workspace || workspace_bytes < cnt_bytes + ids_bytes) {
++        throw std::invalid_argument("linear_q2_screen_mxfp8_rescore: insufficient workspace");
++    }
++
++    // Pass 1: 2-bit screen over all local vocab rows
++    if (tokens == 1)      launch_q2_screen_cfg<1, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 2) launch_q2_screen_cfg<2, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 3) launch_q2_screen_cfg<3, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 4) launch_q2_screen_cfg<4, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens <= 8) launch_q2_screen_cfg<8, 1>(x, tokens, q2, logits, tiles, stream);
++    else {
++        for (std::int32_t off = 0; off < tokens; off += 8) {
++            const std::int32_t sub = (tokens - off < 8) ? (tokens - off) : 8;
++            linear_q2_screen_mxfp8_rescore(x + static_cast<std::int64_t>(off) * q2.k, sub, q2, exact,
++                                           logits + static_cast<std::int64_t>(off) * q2.n, tiles,
++                                           margin, workspace, workspace_bytes, stream);
++        }
++        return;
++    }
++
++    auto* cand_cnt = static_cast<std::int32_t*>(workspace);
++    auto* cand_ids = reinterpret_cast<std::int32_t*>(static_cast<std::uint8_t*>(workspace) + cnt_bytes);
++
++    // Pass 2: Collect top <=1024 candidate rows within margin of row_max (hot in L2)
++    CUDA_CHECK(pdl_launch(q2_collect_cands_kernel, dim3(tokens), dim3(512), 0, stream,
++                          logits, q2.n, margin, tiles, cand_ids, cand_cnt));
++
++    // Pass 3: Exact OCP MXFP8 rescore on ONLY the collected candidates
++    CUDA_CHECK(pdl_launch(mxfp8_rescore_cands_kernel, dim3(kQ2MaxCands / 8, tokens), dim3(256), 0,
++                          stream, x, exact.codes, exact.scales, exact.n, exact.k, cand_ids,
++                          cand_cnt, logits));
++}
++
++namespace {
++// Exact BF16 rescore kernel (0.0 quantization error on target lm_head!) on ONLY the <=1024 candidates.
++__global__ __launch_bounds__(256) void bf16_rescore_cands_kernel(
++    const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ w,
++    std::int32_t n, std::int32_t k,
++    const std::int32_t* __restrict__ cand_ids, const std::int32_t* __restrict__ cand_cnt,
++    float* __restrict__ logits) {
++    pdl_trigger();
++    pdl_wait();
++    const int warp = static_cast<int>(threadIdx.x) >> 5;
++    const int lane = static_cast<int>(threadIdx.x) & 31;
++    const std::int32_t t = static_cast<std::int32_t>(blockIdx.y);
++    const std::int32_t cidx = static_cast<std::int32_t>(blockIdx.x) * 8 + warp;
++
++    const std::int32_t cnt = pdl_coherent(cand_cnt)[t];
++    if (cidx >= cnt) return;
++    const std::int32_t row = pdl_coherent(cand_ids)[static_cast<std::int64_t>(t) * kQ2MaxCands + cidx];
++    if (row < 0 || row >= n) return;
++
++    const __nv_bfloat16* xp = pdl_coherent(x) + static_cast<std::int64_t>(t) * k;
++    const __nv_bfloat16* wp = w + static_cast<std::int64_t>(row) * k;
++
++    float acc = 0.0f;
++    // 32 lanes x 8 BF16s (uint4) = 256 elems/iter -> 12 full coalesced iters for k=3072!
++    for (std::int32_t c = lane * 8; c < k; c += 256) {
++        const uint4 wr = *reinterpret_cast<const uint4*>(wp + c);
++        const uint4 xr = *reinterpret_cast<const uint4*>(xp + c);
++        const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(&wr);
++        const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xr);
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float2 wf = __bfloat1622float2(w2[j]);
++            const float2 xf = __bfloat1622float2(x2[j]);
++            acc = fmaf(wf.x, xf.x, acc);
++            acc = fmaf(wf.y, xf.y, acc);
++        }
++    }
++    const float total = warp_sum(acc);
++    if (lane == 0) {
++        logits[static_cast<std::int64_t>(t) * n + row] = total;
++    }
++}
++}  // namespace
++
++void linear_q2_screen_bf16_rescore(const __nv_bfloat16* x, std::int32_t tokens,
++                                   const Q2Weight& q2, const Bf16Weight& exact,
++                                   float* logits, const HeadTiles* tiles, float margin,
++                                   void* workspace, std::size_t workspace_bytes,
++                                   cudaStream_t stream) {
++    if (tokens <= 0) return;
++    if ((q2.k & 63) != 0 || q2.n != exact.n || q2.k != exact.k) {
++        throw std::invalid_argument("linear_q2_screen_bf16_rescore: invalid dimensions");
++    }
++    const std::size_t cnt_bytes = align256(static_cast<std::size_t>(tokens) * sizeof(std::int32_t));
++    const std::size_t ids_bytes = align256(static_cast<std::size_t>(tokens) * kQ2MaxCands * sizeof(std::int32_t));
++    if (!workspace || workspace_bytes < cnt_bytes + ids_bytes) {
++        throw std::invalid_argument("linear_q2_screen_bf16_rescore: insufficient workspace");
++    }
++
++    if (tokens == 1)      launch_q2_screen_cfg<1, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 2) launch_q2_screen_cfg<2, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 3) launch_q2_screen_cfg<3, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens == 4) launch_q2_screen_cfg<4, 2>(x, tokens, q2, logits, tiles, stream);
++    else if (tokens <= 8) launch_q2_screen_cfg<8, 1>(x, tokens, q2, logits, tiles, stream);
++    else {
++        for (std::int32_t off = 0; off < tokens; off += 8) {
++            const std::int32_t sub = (tokens - off < 8) ? (tokens - off) : 8;
++            linear_q2_screen_bf16_rescore(x + static_cast<std::int64_t>(off) * q2.k, sub, q2, exact,
++                                          logits + static_cast<std::int64_t>(off) * q2.n, tiles,
++                                          margin, workspace, workspace_bytes, stream);
++        }
++        return;
++    }
++
++    auto* cand_cnt = static_cast<std::int32_t*>(workspace);
++    auto* cand_ids = reinterpret_cast<std::int32_t*>(static_cast<std::uint8_t*>(workspace) + cnt_bytes);
++    CUDA_CHECK(pdl_launch(q2_collect_cands_kernel, dim3(tokens), dim3(512), 0, stream,
++                          logits, q2.n, margin, tiles, cand_ids, cand_cnt));
++    CUDA_CHECK(pdl_launch(bf16_rescore_cands_kernel, dim3(kQ2MaxCands / 8, tokens), dim3(256), 0,
++                          stream, x, exact.data, exact.n, exact.k, cand_ids, cand_cnt, logits));
++}
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/quantize.cu b/src/kernels/linear/quantize.cu
+index 1e3fc90..0d08146 100644
+--- a/src/kernels/linear/quantize.cu
++++ b/src/kernels/linear/quantize.cu
+@@ -421,4 +421,106 @@ void quantize_bf16_to_q6_auto(const __nv_bfloat16* src, std::int32_t n, std::int
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
++// Group-64 asymmetric MSE-clipped 2-bit quantization (9 shrink combos per group).
++__global__ __launch_bounds__(256) void quantize_auto_q2_kernel(
++    const __nv_bfloat16* __restrict__ src, std::int32_t n, std::int32_t k,
++    std::uint8_t* __restrict__ codes_out, __half2* __restrict__ scales_out) {
++    const std::int32_t row = static_cast<std::int32_t>(blockIdx.x);
++    if (row >= n) return;
++    const int tid = static_cast<int>(threadIdx.x);
++    const int sub = tid & 3;  // 4 threads per 64-element group, 16 elements per thread
++    const std::int32_t groups_per_row = k >> 6;
++    const __nv_bfloat16* row_ptr      = src + static_cast<std::int64_t>(row) * k;
++    std::uint8_t* row_codes           = codes_out + static_cast<std::int64_t>(row) * (k >> 2);
++    __half2* row_scales               = scales_out + static_cast<std::int64_t>(row) * groups_per_row;
++
++    static constexpr float kShrink[3] = {0.70f, 0.85f, 1.00f};
++
++    for (std::int32_t grp = (tid >> 2); grp < groups_per_row; grp += 64) {
++        const std::int32_t c = grp * 64 + sub * 16;
++        const uint4 raw0     = *reinterpret_cast<const uint4*>(row_ptr + c);
++        const uint4 raw1     = *reinterpret_cast<const uint4*>(row_ptr + c + 8);
++        const __nv_bfloat162* p0 = reinterpret_cast<const __nv_bfloat162*>(&raw0);
++        const __nv_bfloat162* p1 = reinterpret_cast<const __nv_bfloat162*>(&raw1);
++
++        float vals[16];
++        float lo = 1e30f, hi = -1e30f, sm = 0.0f;
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const float2 f0 = __bfloat1622float2(p0[i]);
++            vals[2 * i]     = f0.x;
++            vals[2 * i + 1] = f0.y;
++            lo = fminf(lo, fminf(f0.x, f0.y));
++            hi = fmaxf(hi, fmaxf(f0.x, f0.y));
++            sm += f0.x + f0.y;
++        }
++#pragma unroll
++        for (int i = 0; i < 4; ++i) {
++            const float2 f1 = __bfloat1622float2(p1[i]);
++            vals[8 + 2 * i]     = f1.x;
++            vals[8 + 2 * i + 1] = f1.y;
++            lo = fminf(lo, fminf(f1.x, f1.y));
++            hi = fmaxf(hi, fmaxf(f1.x, f1.y));
++            sm += f1.x + f1.y;
++        }
++
++        lo = fminf(lo, __shfl_xor_sync(0xffffffffu, lo, 1));
++        lo = fminf(lo, __shfl_xor_sync(0xffffffffu, lo, 2));
++        hi = fmaxf(hi, __shfl_xor_sync(0xffffffffu, hi, 1));
++        hi = fmaxf(hi, __shfl_xor_sync(0xffffffffu, hi, 2));
++        sm += __shfl_xor_sync(0xffffffffu, sm, 1);
++        sm += __shfl_xor_sync(0xffffffffu, sm, 2);
++        const float center = sm * (1.0f / 64.0f);
++
++        float best_err = 1e38f;
++        __half best_stp_h = __float2half(0.0f);
++        __half best_off_h = __float2half(center);
++        std::uint32_t best_pack = 0u;
++
++        for (int il = 0; il < 3; ++il) {
++            const __half off_h = __float2half(center + (lo - center) * kShrink[il]);
++            const float off    = __half2float(off_h);
++            for (int iu = 0; iu < 3; ++iu) {
++                const float top    = center + (hi - center) * kShrink[iu];
++                const __half stp_h = __float2half(fmaxf((top - off) * (1.0f / 3.0f), 0.0f));
++                const float stp    = __half2float(stp_h);
++                const float inv_s  = (stp > 1e-12f) ? (1.0f / stp) : 0.0f;
++
++                float err = 0.0f;
++                std::uint32_t pack = 0u;
++#pragma unroll
++                for (int i = 0; i < 16; ++i) {
++                    float qf = nearbyintf((vals[i] - off) * inv_s);
++                    qf       = fmaxf(0.0f, fminf(3.0f, qf));
++                    const float d = fmaf(qf, stp, off) - vals[i];
++                    err = fmaf(d, d, err);
++                    pack |= (static_cast<std::uint32_t>(static_cast<int>(qf)) & 3u) << (i * 2);
++                }
++                err += __shfl_xor_sync(0xffffffffu, err, 1);
++                err += __shfl_xor_sync(0xffffffffu, err, 2);
++                if (err < best_err) {
++                    best_err   = err;
++                    best_stp_h = stp_h;
++                    best_off_h = off_h;
++                    best_pack  = pack;
++                }
++            }
++        }
++
++        *reinterpret_cast<std::uint32_t*>(row_codes + grp * 16 + sub * 4) = best_pack;
++        if (sub == 0) {
++            row_scales[grp] = __halves2half2(best_stp_h, best_off_h);
++        }
++    }
++}
++
++void quantize_bf16_to_q2_auto(const __nv_bfloat16* src, std::int32_t n, std::int32_t k,
++                              std::uint8_t* codes_out, __half2* scales_out, cudaStream_t stream) {
++    if (n <= 0 || k <= 0) return;
++    if ((k & 63) != 0) throw std::invalid_argument("quantize_bf16_to_q2_auto: k % 64 != 0");
++    quantize_auto_q2_kernel<<<static_cast<unsigned int>(n), 256, 0, stream>>>(
++        src, n, k, codes_out, scales_out);
++    CUDA_CHECK(cudaGetLastError());
++}
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/model/forward.cpp b/src/model/forward.cpp
+index 4f15b59..fdb9814 100644
+--- a/src/model/forward.cpp
++++ b/src/model/forward.cpp
+@@ -603,7 +603,29 @@ void Forward::run_trunk(const StepIo& io, cudaStream_t s, const k::HeadTiles* ti
+ void Forward::lm_head(const __nv_bfloat16* hidden, std::int32_t rows, float* logits,
+                       cudaStream_t s, const k::HeadTiles* tiles) {
+     if (rows <= 0) return;
+-    dense(hidden, rows, ctx_.weights->lm_head(), k::linear_store_f32(logits, tiles), s);
++    const auto& lm = ctx_.weights->lm_head();
++    static const std::int32_t q2_max_t = []() {
++        const char* v = std::getenv("CHONKENGINE_Q2_LM_HEAD_MAX_T");
++        return (v && *v) ? static_cast<std::int32_t>(std::atoi(v)) : 4;
++    }();
++    static const float q2_margin = []() {
++        const char* v = std::getenv("CHONKENGINE_Q2_LM_HEAD_MARGIN");
++        return (v && *v) ? std::strtof(v, nullptr) : 10.0f;
++    }();
++    if (lm.is_q2() && rows <= q2_max_t) {
++        Workspace& ws = *ctx_.ws;
++        if (lm.bf16.data != nullptr) {
++            k::linear_q2_screen_bf16_rescore(hidden, rows, lm.q2, lm.bf16, logits, tiles, q2_margin,
++                                             ws.linear_ws, ws.linear_ws_bytes, s);
++            return;
++        }
++        if (lm.is_mxfp8()) {
++            k::linear_q2_screen_mxfp8_rescore(hidden, rows, lm.q2, lm.mxfp8, logits, tiles, q2_margin,
++                                              ws.linear_ws, ws.linear_ws_bytes, s);
++            return;
++        }
++    }
++    dense(hidden, rows, lm, k::linear_store_f32(logits, tiles), s);
+ }
+ 
+ std::int32_t Forward::mtp_vocab_local() const noexcept {
+diff --git a/src/model/weights.cpp b/src/model/weights.cpp
+index e587d6a..97b18f5 100644
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -139,8 +139,18 @@ struct Bump {
+         return w;
+     }
+ 
++    k::Q2Weight alloc_q2(std::int32_t n, std::int32_t k) {
++        k::Q2Weight w{};
++        w.codes  = alloc<std::uint8_t>(static_cast<std::size_t>(n) * (k >> 2));
++        w.scales = alloc<__half2>(static_cast<std::size_t>(n) * (k >> 6));
++        w.n      = n;
++        w.k      = k;
++        return w;
++    }
++
+     DenseWeight alloc_dense(std::int32_t n, std::int32_t col, bool as_mxfp8,
+-                            bool nvfp4_shadow = false, bool q6_shadow = false) {
++                            bool nvfp4_shadow = false, bool q6_shadow = false,
++                            bool q2_shadow = false, bool bf16_exact_shadow = false) {
+         DenseWeight w;
+         w.n = n;
+         w.k = col;
+@@ -149,11 +159,13 @@ struct Bump {
+             w.mxfp8.scales = alloc<std::uint8_t>(static_cast<std::size_t>(n) * (col >> 5));
+             w.mxfp8.n      = n;
+             w.mxfp8.k      = col;
++            if (bf16_exact_shadow) w.bf16 = alloc_bf16(n, col);
+         } else {
+             w.bf16 = alloc_bf16(n, col);
+         }
+         if (nvfp4_shadow && as_mxfp8) w.nvfp4 = alloc_nvfp4(n, col);
+         if (q6_shadow && as_mxfp8 && !nvfp4_shadow) w.q6 = alloc_q6(n, col);
++        if (q2_shadow) w.q2 = alloc_q2(n, col);
+         return w;
+     }
+ 
+@@ -265,6 +277,16 @@ void upload_dense_mat(const std::uint16_t* host_bf16, const float* host_qscale,
+                                     const_cast<std::uint8_t*>(dst.q6.scales),
+                                     const_cast<float*>(dst.q6.row_scales), stream);
+     }
++    if (dst.bf16.data != nullptr) {
++        CUDA_CHECK(cudaMemcpyAsync(const_cast<__nv_bfloat16*>(dst.bf16.data), stg.bf16_buf.p,
++                                   elems * 2u, cudaMemcpyDeviceToDevice, stream));
++    }
++    if (dst.is_q2()) {
++        k::quantize_bf16_to_q2_auto(static_cast<const __nv_bfloat16*>(stg.bf16_buf.p),
++                                    dst.q2.n, dst.q2.k,
++                                    const_cast<std::uint8_t*>(dst.q2.codes),
++                                    const_cast<__half2*>(dst.q2.scales), stream);
++    }
+     CUDA_CHECK(cudaStreamSynchronize(stream));
+ }
+ 
+@@ -530,7 +552,9 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     const bool use_nvfp4_shared    = use_mxfp8_scaled && env_on("CHONKENGINE_NVFP4_SHARED", true);
+     const bool use_lbf12_bf16      = env_on("CHONKENGINE_LBF12", true);
+     const bool use_sparse_w2       = env_on("CHONKENGINE_SPARSE_W2", true);
+-    const bool use_q6_lm_head      = use_mxfp8_head && env_on("CHONKENGINE_Q6_LM_HEAD", true);
++    const bool use_q2_lm_head      = use_mxfp8_head && env_on("CHONKENGINE_Q2_LM_HEAD", true);
++    const bool use_q2_bf16_rescore = use_q2_lm_head && env_on("CHONKENGINE_Q2_LM_HEAD_BF16", true);
++    const bool use_q6_lm_head      = use_mxfp8_head && !use_q2_lm_head && env_on("CHONKENGINE_Q6_LM_HEAD", true);
+     const bool use_q6_trunk        = use_mxfp8_scaled && env_on("CHONKENGINE_Q6_TRUNK", true);
+     const bool has_mtp          = options.load_mtp && model.contains("mtp_linear.weight");
+     const std::int32_t mtp_shortlist_vocab = [&]() -> std::int32_t {
+@@ -551,7 +575,7 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     auto layout = [&](Bump& bd, Bump& be) {
+         w.readout_logit_ = bd.alloc_f32(kStreams);
+         w.final_norm_    = bd.alloc_f32(kHidden);
+-        w.lm_head_       = bd.alloc_dense(kVocab / tp, kHidden, use_mxfp8_head, false, use_q6_lm_head);
++        w.lm_head_       = bd.alloc_dense(kVocab / tp, kHidden, use_mxfp8_head, false, use_q6_lm_head, use_q2_lm_head, use_q2_bf16_rescore);
+         if (has_mtp && mtp_shortlist_vocab > 0) {
+             w.mtp_vocab_local_   = mtp_shortlist_vocab / tp;
+             w.mtp_lm_head_short_ = bd.alloc_dense(w.mtp_vocab_local_, kHidden, use_mxfp8_head,
+diff --git a/src/model/weights.h b/src/model/weights.h
+index edaf503..f4212a6 100644
+--- a/src/model/weights.h
++++ b/src/model/weights.h
+@@ -33,8 +33,10 @@ struct DenseWeight {
+     kernels::Nvfp4Weight nvfp4{};
+     [[nodiscard]] bool is_mxfp8() const noexcept { return mxfp8.codes != nullptr; }
+     kernels::Q6Weight q6;
++    kernels::Q2Weight q2;
+     [[nodiscard]] bool is_nvfp4() const noexcept { return nvfp4.codes != nullptr; }
+     [[nodiscard]] bool is_q6() const noexcept { return q6.lo4 != nullptr; }
++    [[nodiscard]] bool is_q2() const noexcept { return q2.codes != nullptr; }
+     [[nodiscard]] bool valid() const noexcept { return mxfp8.codes != nullptr || bf16.data != nullptr; }
+ };
+ 
+diff --git a/tests/test_superkernels.cu b/tests/test_superkernels.cu
+index 0f8a22b..8ca2fb0 100644
+--- a/tests/test_superkernels.cu
++++ b/tests/test_superkernels.cu
+@@ -1733,6 +1733,114 @@ void test_q6_linear(cudaStream_t stream) {
+     std::cout << "[PASS] test_q6_linear\n";
+ }
+ 
++void test_q2_screen_lm_head(cudaStream_t stream) {
++    constexpr std::int32_t N = 131072, K = 3072;
++    std::mt19937 rng(4242);
++    std::normal_distribution<float> dist(0.0f, 0.03f);
++    std::vector<__nv_bfloat16> h_w(static_cast<std::size_t>(N) * K);
++    for (auto& v : h_w) v = __float2bfloat16(dist(rng));
++
++    // Inject realistic peaked logits on 40 random rows (simulating real softmax distributions)
++    DeviceBuffer d_w(h_w.size() * 2);
++    CUDA_CHECK(cudaMemcpy(d_w.p, h_w.data(), d_w.bytes, cudaMemcpyHostToDevice));
++
++    DeviceBuffer d_fp8_c(static_cast<std::size_t>(N) * K), d_fp8_s(static_cast<std::size_t>(N) * (K >> 5));
++    DeviceBuffer d_q6_lo(static_cast<std::size_t>(N) * (K >> 1)), d_q6_hi(static_cast<std::size_t>(N) * (K >> 2)),
++                 d_q6_s(static_cast<std::size_t>(N) * (K >> 5)), d_q6_rs(static_cast<std::size_t>(N) * 4);
++    DeviceBuffer d_q2_c(static_cast<std::size_t>(N) * (K >> 2)), d_q2_s(static_cast<std::size_t>(N) * (K >> 6) * sizeof(__half2));
++
++    quantize_bf16_to_mxfp8_auto(static_cast<const __nv_bfloat16*>(d_w.p), N, K,
++                                static_cast<std::uint8_t*>(d_fp8_c.p), static_cast<std::uint8_t*>(d_fp8_s.p), stream);
++    quantize_bf16_to_q6_auto(static_cast<const __nv_bfloat16*>(d_w.p), N, K,
++                             static_cast<std::uint8_t*>(d_q6_lo.p), static_cast<std::uint8_t*>(d_q6_hi.p),
++                             static_cast<std::uint8_t*>(d_q6_s.p), static_cast<float*>(d_q6_rs.p), stream);
++    quantize_bf16_to_q2_auto(static_cast<const __nv_bfloat16*>(d_w.p), N, K,
++                             static_cast<std::uint8_t*>(d_q2_c.p), static_cast<__half2*>(d_q2_s.p), stream);
++
++    Mxfp8Weight w_fp8{static_cast<const std::uint8_t*>(d_fp8_c.p), static_cast<const std::uint8_t*>(d_fp8_s.p), N, K};
++    Q6Weight w_q6{static_cast<const std::uint8_t*>(d_q6_lo.p), static_cast<const std::uint8_t*>(d_q6_hi.p),
++                  static_cast<const std::uint8_t*>(d_q6_s.p), static_cast<const float*>(d_q6_rs.p), N, K};
++    Q2Weight w_q2{static_cast<const std::uint8_t*>(d_q2_c.p), static_cast<const __half2*>(d_q2_s.p), N, K};
++
++    for (std::int32_t T : {1, 2, 4, 8}) {
++        std::vector<__nv_bfloat16> h_x(static_cast<std::size_t>(T) * K);
++        for (int t = 0; t < T; ++t) {
++            // Make hidden vector correlate strongly with a handful of rows (realistic peaked logits ~15..25)
++            std::vector<float> acc(K, 0.0f);
++            for (int c = 0; c < K; ++c) acc[c] = dist(rng) * 30.0f;
++            for (int k = 0; k < 20; ++k) {
++                const int r = (t * 7919 + k * 1031) % N;
++                const float wgt = 6.0f - 0.12f * k;  // spans ~16.5 down to ~10.2 (realistic peaked softmax)
++                for (int c = 0; c < K; ++c) acc[c] += wgt * __bfloat162float(h_w[static_cast<std::size_t>(r) * K + c]);
++            }
++            for (int c = 0; c < K; ++c) h_x[static_cast<std::size_t>(t) * K + c] = __float2bfloat16(acc[c]);
++        }
++
++        DeviceBuffer d_x(h_x.size() * 2);
++        CUDA_CHECK(cudaMemcpy(d_x.p, h_x.data(), d_x.bytes, cudaMemcpyHostToDevice));
++        DeviceBuffer d_o_fp8(static_cast<std::size_t>(T) * N * 4);
++        DeviceBuffer d_o_q6(static_cast<std::size_t>(T) * N * 4);
++        DeviceBuffer d_o_q2(static_cast<std::size_t>(T) * N * 4);
++        std::size_t ws_b = std::max<std::size_t>(linear_mxfp8_workspace_bytes(K, T), 1024 * 1024);
++        DeviceBuffer d_ws(ws_b);
++
++        linear_mxfp8(static_cast<const __nv_bfloat16*>(d_x.p), T, w_fp8, linear_store_f32(static_cast<float*>(d_o_fp8.p)), d_ws.p, ws_b, stream);
++        linear_q2_screen_mxfp8_rescore(static_cast<const __nv_bfloat16*>(d_x.p), T, w_q2, w_fp8, static_cast<float*>(d_o_q2.p), nullptr, 10.0f, d_ws.p, ws_b, stream);
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++
++        std::vector<float> o_fp8(static_cast<std::size_t>(T) * N), o_q2(static_cast<std::size_t>(T) * N);
++        CUDA_CHECK(cudaMemcpy(o_fp8.data(), d_o_fp8.p, d_o_fp8.bytes, cudaMemcpyDeviceToHost));
++        CUDA_CHECK(cudaMemcpy(o_q2.data(), d_o_q2.p, d_o_q2.bytes, cudaMemcpyDeviceToHost));
++
++        float max_top20_diff = 0.0f;
++        for (int t = 0; t < T; ++t) {
++            std::vector<std::pair<float, int>> v_ref(N), v_q2(N);
++            for (int r = 0; r < N; ++r) {
++                v_ref[r] = {o_fp8[static_cast<std::size_t>(t) * N + r], r};
++                v_q2[r]  = {o_q2[static_cast<std::size_t>(t) * N + r], r};
++            }
++            std::partial_sort(v_ref.begin(), v_ref.begin() + 20, v_ref.end(), std::greater<>());
++            std::partial_sort(v_q2.begin(), v_q2.begin() + 20, v_q2.end(), std::greater<>());
++            CHECK(v_ref[0].second == v_q2[0].second, "Q2 screen top-1 mismatch!");
++            const float ref_max = v_ref[0].first;
++            for (int k = 0; k < 20; ++k) {
++                if (v_ref[k].first >= ref_max - 6.0f) {
++                    CHECK(v_ref[k].second == v_q2[k].second, "Q2 screen active top-20 mismatch!");
++                    max_top20_diff = std::max(max_top20_diff, std::fabs(v_ref[k].first - v_q2[k].first));
++                }
++            }
++        }
++        CHECK(max_top20_diff < 1e-4f, "Q2 screen rescored logit differs from exact MXFP8!");
++
++        cudaEvent_t e0, e1;
++        CUDA_CHECK(cudaEventCreate(&e0));
++        CUDA_CHECK(cudaEventCreate(&e1));
++        auto bench = [&](auto fn) {
++            for (int i = 0; i < 10; ++i) fn();
++            CUDA_CHECK(cudaEventRecord(e0, stream));
++            for (int i = 0; i < 40; ++i) fn();
++            CUDA_CHECK(cudaEventRecord(e1, stream));
++            CUDA_CHECK(cudaEventSynchronize(e1));
++            float ms = 0; CUDA_CHECK(cudaEventElapsedTime(&ms, e0, e1));
++            return ms * 1000.0f / 40.0f;
++        };
++        float u_fp8 = bench([&]{ linear_mxfp8(static_cast<const __nv_bfloat16*>(d_x.p), T, w_fp8, linear_store_f32(static_cast<float*>(d_o_fp8.p)), d_ws.p, ws_b, stream); });
++        float u_q6  = bench([&]{ linear_q6(static_cast<const __nv_bfloat16*>(d_x.p), T, w_q6, linear_store_f32(static_cast<float*>(d_o_q6.p)), stream); });
++        Bf16Weight w_bf16{static_cast<const __nv_bfloat16*>(d_w.p), N, K};
++        linear_q2_screen_bf16_rescore(static_cast<const __nv_bfloat16*>(d_x.p), T, w_q2, w_bf16, static_cast<float*>(d_o_q2.p), nullptr, 10.0f, d_ws.p, ws_b, stream);
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++        float u_q2     = bench([&]{ linear_q2_screen_mxfp8_rescore(static_cast<const __nv_bfloat16*>(d_x.p), T, w_q2, w_fp8, static_cast<float*>(d_o_q2.p), nullptr, 10.0f, d_ws.p, ws_b, stream); });
++        float u_q2_bf  = bench([&]{ linear_q2_screen_bf16_rescore(static_cast<const __nv_bfloat16*>(d_x.p), T, w_q2, w_bf16, static_cast<float*>(d_o_q2.p), nullptr, 10.0f, d_ws.p, ws_b, stream); });
++        CUDA_CHECK(cudaEventDestroy(e0));
++        CUDA_CHECK(cudaEventDestroy(e1));
++        std::cout << "[q2_screen_lm_head] T=" << T << " top20_exact_diff=" << max_top20_diff
++                  << " | [131072x3072] mxfp8=" << u_fp8 << "us q6=" << u_q6
++                  << "us q2+fp8=" << u_q2 << "us q2+bf16=" << u_q2_bf
++                  << "us (" << (u_q6 / u_q2_bf) << "x vs q6, " << (u_fp8 / u_q2_bf) << "x vs mxfp8)\n";
++    }
++    std::cout << "[PASS] test_q2_screen_lm_head\n";
++}
++
+ }  // namespace
+ 
+ int main(int argc, char** argv) {
+@@ -1755,6 +1863,7 @@ int main(int argc, char** argv) {
+         test_mxfp8_linear(stream);
+         test_nvfp4_linear(stream);
+         test_q6_linear(stream);
++        test_q2_screen_lm_head(stream);
+         test_lbf12_linear(stream);
+         test_mxfp4_moe(stream);
+         test_moe_decode_large_m(stream);

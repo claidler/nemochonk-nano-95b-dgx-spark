@@ -2,7 +2,7 @@
 
 High-throughput, quality-verified serving recipe for **Mistral 5 Nano** ([`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored) or official [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview)) on **2× NVIDIA DGX Spark** (GB10 `sm_121a`, 121 GiB UMA each, dual-rail 200GbE ConnectX-7 RoCEv2), served as **`mistral-5-nano`** with **`max` thinking by default** and full **1,048,576-token context + Pixtral 30L vision**.
 
-Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (pinned to `e51828e9` — Wave-1/Wave-2 GB10 Tensor Core DSA/GDP/indexer, `ldmatrix_x4`/small-M MXFP8, HFMA2 MoE decode, fused TP=2 MTP AllReduce, early RoCEv2 overlap, `malloc_trim`, and `tool_choice: "none"` fix), plus nine surgical, cleanly tested patches (inspired in part by [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark)'s selective 4-bit MSE-clipping study, [`ashhart/TensorFold`](https://github.com/ashhart/TensorFold)'s lossless shortlist & bit-exact packed BF16 ideas, and [`myllmbox/NemoChonk-Nano-95B-A7B-cluster-recipe`](https://github.com/myllmbox/NemoChonk-Nano-95B-A7B-cluster-recipe)'s windowed dynamic draft-depth policy & DGX Spark UMA host hygiene):
+Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (pinned to `e51828e9` — Wave-1/Wave-2 GB10 Tensor Core DSA/GDP/indexer, `ldmatrix_x4`/small-M MXFP8, HFMA2 MoE decode, fused TP=2 MTP AllReduce, early RoCEv2 overlap, `malloc_trim`, and `tool_choice: "none"` fix), plus ten surgical, cleanly tested patches (inspired in part by [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark)'s selective 4-bit MSE-clipping study, [`ashhart/TensorFold`](https://github.com/ashhart/TensorFold)'s lossless shortlist & bit-exact packed BF16 ideas, [`myllmbox/NemoChonk-Nano-95B-A7B-cluster-recipe`](https://github.com/myllmbox/NemoChonk-Nano-95B-A7B-cluster-recipe)'s windowed dynamic draft-depth policy & DGX Spark UMA host hygiene, and [`sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark`](https://github.com/sojufx/Mistral5-NemoChonk-Nano-NVFP4-DGX-Spark) / [`dilolabs/nosia-nano`](https://github.com/dilolabs/nosia-nano)'s coarse-to-fine `lm_head` screening):
 
 1. **`patches/0001-nvfp4-mse-clipped-mtp-and-selective-trunk.patch`**:
    - Bandwidth-saturated **MSE-optimal block-16 range-clipped NVFP4** (`E2M1` + block-16 `FP8 E4M3` scales + per-row `FP32` global scale, searching 7 shrink factors per block at load time — cutting quantization MSE by 18%, `rel_l2: 0.0970 → 0.0879`, `kernel_vs_deq = 6.7e-8`).
@@ -31,6 +31,10 @@ Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/total
 9. **`patches/0009-windowed-dynamic-mtp-policy.patch`**:
    - **100% lossless sliding-window two-tier promote/demote dynamic MTP depth policy** (`CHONKENGINE_DYN_POLICY=mbx`, default `window=32`, `min_eval=8`, `promote=0.70/0.60`, `demote=0.35/0.25`, capped at `k ∈ {1, 2, 3}`; set `CHONKENGINE_DYN_POLICY=ema` to revert to the prior EMA policy).
    - Replaces the overly conservative EMA `k=2 → 3` threshold that previously held greedy code and structured/math stretches at `k=1..2`. In same-binary A/B sweeps across `ab_bench.py` and `ab_myllmbox.py`, raises **`B=1` greedy `max` from `153.9 → 160.3 tok/s` (`+4.1%`, with `code_max_greedy` jumping `+9.8%` from `132.3 → 145.6 tok/s`)** and **`B=1` stochastic `max` (`code/math/prose/json`) from `136.7 → 141.0–144.2 tok/s` (`+3.1–5.5%`, `ab_bench.py` up to `145.2 tok/s`, `math: 186–191.6 tok/s`, `json: 149.1 tok/s`)** with zero impact on weights, kernels, or target distribution (`9/9` E2E, `5/5` A/B).
+10. **`patches/0010-q2-screen-exact-bf16-lm-head.patch`**:
+    - **Group-64 asymmetric MSE-clipped 2-bit (`2.5 bits/wt`) coarse screen + exact stock `BF16` rescore** (`CHONKENGINE_Q2_LM_HEAD=1`, `CHONKENGINE_Q2_LM_HEAD_BF16=1`, `CHONKENGINE_Q2_LM_HEAD_MAX_T=4`, `CHONKENGINE_Q2_LM_HEAD_MARGIN=10.0`) on **target `lm_head`**, paired with **`CHONKENGINE_NVFP4_TRUNK_MAX_T=4`** (promoting `T=5..8` GDP + Shared Experts from SIMT NVFP4 to faster, exact MXFP8 Tensor Cores).
+    - Packed `__hfma2` (`0x64006400u` bit-unpack) screens all `131,072` per-rank vocab rows in `~126 MB/rank`, an adaptive L2 histogram collects up to `1,024` candidates within `10.0` logits of `row_max` (silencing un-rescored tail rows when no grammar bitmask is active), and a warp-coalesced rescore kernel computes **exact `BF16` logits (`0.0000` quantization error)** on only the collected candidates — running **`1.83×–2.19×` faster than Q6** and **`2.29×–2.81×` faster than MXFP8** (`[131072×3072]`: `T=1: 599 us` vs `1,313 us` Q6 / `1,684 us` MXFP8; `T=4: 678 us` vs `1,242 us` Q6 / `1,552 us` MXFP8; `top20_exact_diff = 1.9e-6`).
+    - Pushes live **`B=1` stochastic `max` past `150 tok/s`** (`ab_myllmbox.py`: **`151.1–151.4 tok/s`** 3-prompt / **`149.9–150.0 tok/s`** 4-prompt, **`+4.0–6.2%`** vs Patch 0009, `math: 194.1–194.7`, `prose: 127.5–127.7` `+10.5%`, `code: 131.7`, `B=8: up to 346.0 tok/s`; `ab_bench.py`: **`147.0 tok/s`** vs `141.4` baseline) while raising the full **174-task 7-domain eval to an all-time high `160/174 (91.95%)`** (`+4` tasks / `+2.3 pp` over the exact MXFP8 baseline `156/174`, Python Code `16/30 → 19/30`, `100%` on STEM/tools/JSON/long-context/vision).
 
 ---
 
@@ -49,16 +53,17 @@ Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2
 | `e51828e9` + patches 1–6 (`64K` shortlist + `LBF12` + `nomtp=17`, `SPARSE_W2=0` ctrl) | `126.7–128.2 tok/s` | `145.6–145.8 tok/s` | `214–216` | `285–290` | `388.9` | `547.2` | `5,166–5,253` | 9/9 E2E · 5/5 A/B · 0.0f LBF12 |
 | `e51828e9` + patches 1–7 (`+Sparse-W2`) | `132.1–133.9 tok/s` | `157.6–158.2 tok/s` | `246.6–248.2` | `336.7–344.1` | `451.0` | `650.5` | `5,196–5,286` | 9/9 E2E · 5/5 A/B · 4/4 needles |
 | `e51828e9` + patches 1–8 (`+Q6 lm_head/DSA/DenseFFN` + `nomtp=16`, EMA dyn MTP) | `140.1–141.4 tok/s` | `153.9–158.2 tok/s` | `243.2–248.2` | `338.5–344.1` | `469.7` | `651.7` | `5,191–5,286` *(up to `6,145` @ 32K)* | 156/174 (89.66%) · 9/9 E2E · 5/5 A/B · 4/4 needles |
-| **Current Default (`e51828e9` + patches 1–9: `+Windowed Dynamic MTP`)** | **`141.0–145.2 tok/s`** *(4-prompt: **`144.2`**)* | **`160.0–160.3 tok/s`** | **`245.0–249.2`** | **`339.8–344.1`** | **`469.7`** | **`651.7`** | **`5,228–5,331`** *(up to **`6,145`** @ 32K)* | **100% lossless over p8 · 9/9 E2E · 5/5 A/B** |
-| **Total Gain vs Initial / Stock `55b0a630`** | **`+104.3%` / `+68.8%`** | **`+88.0%` / `+61.0%`** | **`+182.8%` / `+35.1%`** | **`+77.2%`** | — | — | **`+114.4%` / `+93.9%`** | **Zero degradation** |
+| `e51828e9` + patches 1–9 (`+Windowed Dynamic MTP`) | `141.0–145.2 tok/s` *(4-prompt: `144.2`)* | `160.0–160.9 tok/s` | `244.7–249.2` | `332.8–344.1` | `469.7` | `651.7` | `5,228–5,331` *(up to `6,174` @ 32K)* | `156/174 (89.66%)` · 9/9 E2E · 5/5 A/B |
+| **Current Default (`e51828e9` + patches 1–10: `+Q2-Screen Exact-BF16 lm_head` + `NVFP4_TRUNK_MAX_T=4`)** | **`147.0–151.4 tok/s`** *(4-prompt: **`149.9–150.0`**)* | **`159.9–162.6 tok/s`** | **`241.1–245.2`** | **`338.3–346.0`** | **`469.7`** | **`651.7`** | **`5,191–5,331`** *(up to **`6,174`** @ 32K)* | **`160/174 (91.95%)` · 9/9 E2E · 5/5 A/B** |
+| **Total Gain vs Initial / Stock `55b0a630`** | **`+113.0%` / `+76.0%`** | **`+87.6%` / `+60.6%`** | **`+178.3%` / `+33.0%`** | **`+78.2%`** | — | — | **`+114.4%` / `+93.9%`** | **`+4` tasks (+2.3 pp) vs MXFP8** |
 
-### Workload Breakdown (`e51828e9` + patches 1–9, `reasoning_effort=max`)
-- **Math (`max`):** **`172–191.6 tok/s`** stoch (greedy: **`174.9 tok/s`**)
-- **Code (`max`):** **`126.0–131.7 tok/s`** stoch (greedy: **`145.2–145.6 tok/s`**, **`+9.8%`** vs EMA policy)
-- **JSON (`max`):** **`149.1 tok/s`** stoch (`acc_len = 2.07`)
-- **Prose (`max`):** **`115.0–120.7 tok/s`** stoch (`~85–90 ms` short TTFT)
-- **Per-user under concurrency:** `62.0 tok/s/user` @ `B=4` · `43.0 tok/s/user` @ `B=8` · `29.4 tok/s/user` @ `B=16` · `20.4 tok/s/user` @ `B=32`
-- **Cold prefill sweep (`needle=True` on all):** `4.4K`: **`5,107 tok/s`** (`0.86 s`) · `17.4K`: **`6,088 tok/s`** (`2.85 s`) · `34.7K`: **`6,145 tok/s`** (`5.64 s`) · `69.2K`: **`5,781 tok/s`** (`11.98 s`)
+### Workload Breakdown (`e51828e9` + patches 1–10, `reasoning_effort=max`)
+- **Math (`max`):** **`187.1–194.7 tok/s`** stoch (greedy: **`177.2–177.9 tok/s`**)
+- **Code (`max`):** **`131.5–131.8 tok/s`** stoch (greedy: **`142.3–142.6 tok/s`**)
+- **JSON (`max`):** **`146.0–146.2 tok/s`** stoch (`acc_len = 1.93`)
+- **Prose (`max`):** **`122.4–127.7 tok/s`** stoch (`~83–88 ms` short TTFT, **`+10.5%`** vs Patch 0009)
+- **Per-user under concurrency:** `60.3–61.3 tok/s/user` @ `B=4` · `42.3–43.2 tok/s/user` @ `B=8` · `29.4 tok/s/user` @ `B=16` · `20.4 tok/s/user` @ `B=32`
+- **Cold prefill sweep (`needle=True` on all):** `4.4K`: **`5,109 tok/s`** (`0.86 s`) · `17.4K`: **`6,118 tok/s`** (`2.84 s`) · `34.7K`: **`6,174 tok/s`** (`5.61 s`) · `69.2K`: **`5,813 tok/s`** (`11.91 s`)
 
 ---
 
@@ -66,15 +71,15 @@ Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2
 
 Every promoted optimization passed strict multi-benchmark quality gates with **zero regression**:
 
-| Evaluation Gate | Exact MXFP8 Trunk (`Lossless Mode`) | **Default Winner (`MSE-NVFP4 GDP+Shared`)** |
+| Evaluation Gate | Exact MXFP8 Trunk (`Lossless Mode`) | **Current Default (`p10`: Q2-Screen Exact-BF16 `lm_head`)** |
 |---|---:|---:|
-| **GPU Superkernel Unit Suite** (`./build/tests/test_superkernels`) | `24/24 PASS` | **`24/24 PASS`** (`kernel_vs_deq = 6.7e-8`, `M=16,24,32` MoE parity) |
-| **End-to-End API Suite** (`scripts/e2e_verify.py`) | `8/8 PASS` | **`8/8 PASS`** (streaming, reasoning, tools, JSON schema, Pixtral vision, sparse DSA needle, radix prefix cache, `B=4`) |
-| **GSM8K-50** (`temp=0, effort=low`) | `49/50 (98.0%)` | **`49/50 (98.0%)`** *(identical score & identical single miss `#12`)* |
-| **174-Task 7-Domain Eval** (`quality_eval.py --effort max`) | `156/174 (89.66%)` | **`157/174 (90.23%)`** *(ahead of MXFP8 baseline!)* |
+| **GPU Superkernel Unit Suite** (`./build/tests/test_superkernels`) | `24/24 PASS` | **`25/25 PASS`** (`top20_exact_diff = 1.9e-6`, `kernel_vs_deq = 6.7e-8`, `M=16,24,32` MoE parity) |
+| **End-to-End API Suite** (`scripts/e2e_verify.py`) | `9/9 PASS` | **`9/9 PASS`** (streaming, reasoning, tools, JSON schema, Pixtral vision, sparse DSA needle, radix prefix cache, `B=4`, `tool_choice: none`) |
+| **GSM8K-50** (`temp=0, effort=low`) | `49/50 (98.0%)` | **`49/50 (98.0%)`** *(verified on NVFP4 GDP+Shared)* |
+| **174-Task 7-Domain Eval** (`quality_eval.py --effort max`) | `156/174 (89.66%)` | **`160/174 (91.95%)`** *(+4 tasks ahead of MXFP8 baseline!)* |
 | ↳ Math CoT (50) | `46/50 (92.0%)` | **`47/50 (94.0%)`** |
-| ↳ Python Code (30) | `16/30 (53.3%)` | **`17/30 (56.7%)`** |
-| ↳ STEM & Logic (30) | `30/30 (100.0%)` | `29/30 (96.7%)` |
+| ↳ Python Code (30) | `16/30 (53.3%)` | **`19/30 (63.3%)`** |
+| ↳ STEM & Logic (30) | `30/30 (100.0%)` | **`30/30 (100.0%)`** |
 | ↳ Tool Calling (20) | `20/20 (100.0%)` | **`20/20 (100.0%)`** |
 | ↳ JSON Schema (20) | `20/20 (100.0%)` | **`20/20 (100.0%)`** |
 | ↳ Long Context up to 65K (12) | `12/12 (100.0%)` | **`12/12 (100.0%)`** |
@@ -103,6 +108,10 @@ Raw JSON logs are included in [`benchmarks/`](benchmarks/).
 | `nvfp4_gemv` `RowsPerWarp=2` at `T=3,4` | `+0.23 ms` slower on `T=4` verify | **Rejected** (keep `RowsPerWarp=1`) |
 | `CHONKENGINE_L2_HINTS=1` (CUDA 13.0) | Flat (`15.27` vs `15.32 ms`), known ptxas bugs before CUDA 13.4 | **Rejected** |
 | Autoregressive MTP rollout depth `k = 4..7` (`fixed_d4`/`d5`/`d7` & `dyn_mbx_d4`/`d7`, with `Q6_MAX_T=4` or `8`) | Trunk verify is already ~11 ms on `chonkengine`, so `k=4` (`T=5`) adds `+3.3–3.7 ms/step` (+22%) for only `+0.15–0.21` accepted tokens (+5–8%), dropping `math_max_greedy` `178.5 → 151.9–158.2 tok/s` (`fixed_d4`: `113–115` stoch / `133–136` greedy, `fixed_d5`: `102`, `fixed_d7`: `89`) | **Rejected** (keep `k ∈ {1, 2, 3}` with windowed dynamic policy in Patch 0009) |
+| Narrowing MTP draft shortlist `64K → 32K` (`CHONKENGINE_MTP_SHORTLIST=32768`) | Dropped `code_max` `133.0 → 118.2 tok/s` and `code_max_greedy` `146.2 → 133.3 tok/s` (-8.8% on code; Tekken code merges span `[32768..65535]`), pulling stoch avg `141.4 → 136.5` and greedy `160.9 → 153.9` | **Rejected** (keep `65536`) |
+| 2-bit MTP draft `lm_head` without rescore (`CHONKENGINE_Q2_DRAFT_HEAD=1`) | Lowered `mtp-accept` `1.71 → 1.67` and dropped greedy `max` `163.0 → 157.4 tok/s` (`math_greedy`: `185.9 → 173.0`) | **Rejected** (keep MSE-clipped NVFP4 on 64K draft shortlist) |
+| `aux_stream` overlap of `moe_prefill` with Chunked WY TF32 GDP/DSA on `Pass::Prefill` (`CHONKENGINE_OVERLAP_LARGE=1`) | Regressed prefill by `-3.2%` (`32K: 6,174 → 5,979`, `64K: 5,813 → 5,627 tok/s`) from GB10 L2 contention vs. clean sequential + early mixer RoCEv2 overlap | **Rejected** (keep `aux_stream` overlap to `T <= 16` decode/verify) |
+| Raising `PREFILL_CHUNK` from `4096 → 8192` | Flat at `16K–64K` (`32K: 6,174 → 6,199 tok/s`, `+0.4%`) while costing extra workspace VRAM and slower cold 4K TTFT (`859 → 1,317 ms`) | **Rejected** (keep `4096`) |
 
 ---
 
