@@ -112,7 +112,8 @@ Raw JSON logs are included in [`benchmarks/`](benchmarks/).
 | Narrowing MTP draft shortlist `64K → 32K` (`CHONKENGINE_MTP_SHORTLIST=32768`) | Dropped `code_max` `133.0 → 118.2 tok/s` and `code_max_greedy` `146.2 → 133.3 tok/s` (-8.8% on code; Tekken code merges span `[32768..65535]`), pulling stoch avg `141.4 → 136.5` and greedy `160.9 → 153.9` | **Rejected** (keep `65536`) |
 | 2-bit MTP draft `lm_head` without rescore (`CHONKENGINE_Q2_DRAFT_HEAD=1`) | Lowered `mtp-accept` `1.71 → 1.67` and dropped greedy `max` `163.0 → 157.4 tok/s` (`math_greedy`: `185.9 → 173.0`) | **Rejected** (keep MSE-clipped NVFP4 on 64K draft shortlist) |
 | `aux_stream` overlap of `moe_prefill` with Chunked WY TF32 GDP/DSA on `Pass::Prefill` (`CHONKENGINE_OVERLAP_LARGE=1`) | Regressed prefill by `-3.2%` (`32K: 6,174 → 5,979`, `64K: 5,813 → 5,627 tok/s`) from GB10 L2 contention vs. clean sequential + early mixer RoCEv2 overlap | **Rejected** (keep `aux_stream` overlap to `T <= 16` decode/verify) |
-| Raising `PREFILL_CHUNK` from `4096 → 8192` | Flat at `16K–64K` (`32K: 6,174 → 6,199 tok/s`, `+0.4%`) while costing extra workspace VRAM and slower cold 4K TTFT (`859 → 1,317 ms`) | **Rejected** (keep `4096`) |
+| Raising `PREFILL_CHUNK` from `4096 → 8192` | Flat on `16K–64K` (`32K: 6,174 → 6,199 tok/s`, `+0.4%`) while costing extra workspace VRAM and slower cold 4K TTFT (`859 → 1,317 ms`) | **Rejected** (keep `4096`) |
+| Swapping checkpoint from `OpenUncensored` → `AikoKiss/NemoChonk-Nano-95B-A7B-ASI` (same Patch 0010 + `7.0.0-1027` binary) | Scored **lower** on the 174-task quality gate (`155/174 = 89.08%` vs `160/174 = 91.95%`; Python Code dropped `19/30 → 14/30` from `[THINK]` over-deliberation) **and** ran slower on stochastic decode (`146.4` vs `161.8 tok/s`, `-9.5%`, `stoch_acc_len: 1.819 → 1.719`; `B=4: 250.1` vs `269.3`; `B=8: 341.0–348.7` vs `360.8–362.2`) | **Rejected** (keep `OpenUncensored`) |
 
 ---
 
