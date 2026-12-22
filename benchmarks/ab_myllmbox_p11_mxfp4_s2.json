@@ -1,0 +1,65 @@
+{
+  "label": "p11_mxfp4_s2",
+  "stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 81.6,
+      "decode_tps": 134.79,
+      "acc_len": 1.516,
+      "steps": 506
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 82.4,
+      "decode_tps": 190.18,
+      "acc_len": 2.663,
+      "steps": 288
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 87.1,
+      "decode_tps": 122.97,
+      "acc_len": 1.35,
+      "steps": 568
+    },
+    {
+      "name": "json_max",
+      "comp": 768,
+      "ttft_ms": 94.1,
+      "decode_tps": 144.61,
+      "acc_len": 1.796,
+      "steps": 427
+    }
+  ],
+  "greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 82.3,
+      "decode_tps": 146.29,
+      "acc_len": 1.813,
+      "steps": 423
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 81.3,
+      "decode_tps": 182.12,
+      "acc_len": 2.654,
+      "steps": 289
+    }
+  ],
+  "summary": {
+    "stoch_3_avg_tps": 149.31,
+    "stoch_4_avg_tps": 148.14,
+    "stoch_acc_len": 1.715,
+    "greedy_avg_tps": 164.2,
+    "greedy_acc_len": 2.154,
+    "batch4_agg_tps": 251.28,
+    "batch8_agg_tps": 344.44,
+    "quality": "4/4"
+  }
+}

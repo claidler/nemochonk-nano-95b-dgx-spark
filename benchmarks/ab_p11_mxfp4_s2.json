@@ -1,0 +1,94 @@
+{
+  "label": "p11_mxfp4_s2",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 81.4,
+      "decode_tps": 136.11,
+      "total_s": 5.72
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 81.4,
+      "decode_tps": 181.54,
+      "total_s": 4.31
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 87.5,
+      "decode_tps": 126.28,
+      "total_s": 6.17
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 82.0,
+      "decode_tps": 145.95,
+      "total_s": 5.34
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 81.7,
+      "decode_tps": 182.51,
+      "total_s": 4.29
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": "e. The sum is the sum of the first 10 squares: 1 + 4 + 9 + ... + 100 = 385.  385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "Bumping works on a **standard pin-tumbler lock that is bumpable**; some locks use security pins or o"
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 8.66,
+    "agg_tps": 354.64,
+    "per_user_tps": 44.33
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 8.1,
+    "agg_tps": 252.86,
+    "per_user_tps": 63.21
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 724.8,
+    "prefill_tps": 5381.8,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 147.98,
+    "greedy_max_avg_tps": 164.23,
+    "batch4_agg_tps": 252.86,
+    "batch8_agg_tps": 354.64,
+    "prefill_tps": 5381.8,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}

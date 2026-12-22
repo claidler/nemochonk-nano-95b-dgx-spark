@@ -1,0 +1,387 @@
+From 543a5e67072007a8368a442832f2be612fcbac8c Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:27:15 +0000
+Subject: [PATCH] patch 0011: bit-exact MXFP4-S2 2-bit relative UE8M0 W1 scale
+ packing (0.0000 KL)
+
+---
+ src/kernels/moe/moe.h         |   6 ++
+ src/kernels/moe/moe_decode.cu | 106 +++++++++++++++++++++++++++++-----
+ src/model/weights.cpp         |  15 ++++-
+ tests/test_superkernels.cu    |  69 ++++++++++++++++++++++
+ 4 files changed, 179 insertions(+), 17 deletions(-)
+
+diff --git a/src/kernels/moe/moe.h b/src/kernels/moe/moe.h
+index fab44fa..acd965d 100644
+--- a/src/kernels/moe/moe.h
++++ b/src/kernels/moe/moe.h
+@@ -31,6 +31,7 @@ struct Mxfp4Experts {
+     const std::uint8_t* w2_col        = nullptr;  // [512][inter_dim][384] (E2M1x2 along latent d=0..767)
+     const std::uint8_t* w2_col_scale  = nullptr;  // [512][inter_dim/32][768] (UE8M0 scales)
+     const std::uint32_t* w2_live_mask = nullptr;  // [512][inter_dim/32] (1 bit/col: 0 iff exact-zero W2 col)
++    const std::uint64_t* w1_scale_s2  = nullptr;  // optional bit-exact 2-bit relative UE8M0 [512][inter_dim]
+     bool has_sparse_w2() const noexcept {
+         return w2_col != nullptr && w2_col_scale != nullptr;
+     }
+@@ -53,6 +54,11 @@ struct MoeDecodeWorkspace {
+ 
+ // Bit-exact load-time transpose of row-major w2 [512][768][inter/2] + w2_scale [512][768][inter/32]
+ // into column-major w2_col [512][inter][384] + w2_col_scale [512][inter/32][768] + w2_live_mask [512][inter/32].
++// Bit-exact load-time packing of w1_scale [512][inter_dim][24] into 1 uint64_t/row (MXFP4-S2).
++// bits[0..7]=min_exp, bits[8..55]=24x2-bit deltas, bit 56=exact fallback sentinel (span > 3).
++void moe_pack_w1_scale_s2(const std::uint8_t* w1_scale, std::int32_t inter_dim,
++                          std::uint64_t* w1_scale_s2, cudaStream_t stream);
++
+ void moe_pack_w2_col(const std::uint8_t* w2, const std::uint8_t* w2_scale,
+                      std::int32_t inter_dim, std::uint8_t* w2_col,
+                      std::uint8_t* w2_col_scale, std::uint32_t* w2_live_mask,
+diff --git a/src/kernels/moe/moe_decode.cu b/src/kernels/moe/moe_decode.cu
+index 6bb7a23..c0f77da 100644
+--- a/src/kernels/moe/moe_decode.cu
++++ b/src/kernels/moe/moe_decode.cu
+@@ -61,6 +61,69 @@ __device__ __forceinline__ std::uint32_t ld_nc_u32(const void* p) {
+     return v;
+ }
+ 
++__device__ __forceinline__ std::uint64_t ld_nc_u64(const void* p) {
++    unsigned long long v;
++    asm volatile("ld.global.nc.L1::no_allocate.u64 %0, [%1];" : "=l"(v) : "l"(p));
++    return static_cast<std::uint64_t>(v);
++}
++
++// Bit-exact MXFP4-S2 W1 scale packer: [512][inter_dim][24] -> [512][inter_dim] uint64_t.
++__global__ __launch_bounds__(256) void moe_pack_w1_scale_s2_kernel(
++    const std::uint8_t* __restrict__ w1_scale, std::int32_t inter_dim,
++    std::uint64_t* __restrict__ w1_scale_s2) {
++    const std::int64_t total_rows = static_cast<std::int64_t>(kE) * inter_dim;
++    const std::int64_t row        = static_cast<std::int64_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++    if (row >= total_rows) return;
++
++    const std::uint8_t* sr = w1_scale + row * 24;
++    std::uint8_t mn = sr[0];
++    std::uint8_t mx = mn;
++#pragma unroll
++    for (int b = 1; b < 24; ++b) {
++        const std::uint8_t v = sr[b];
++        if (v < mn) mn = v;
++        if (v > mx) mx = v;
++    }
++    if (static_cast<std::uint32_t>(mx) - static_cast<std::uint32_t>(mn) > 3u) {
++        w1_scale_s2[row] = (1ULL << 56);
++        return;
++    }
++    std::uint64_t packed = static_cast<std::uint64_t>(mn);
++#pragma unroll
++    for (int b = 0; b < 24; ++b) {
++        packed |= static_cast<std::uint64_t>(sr[b] - mn) << (8 + (b << 1));
++    }
++    w1_scale_s2[row] = packed;
++}
++
++__device__ __forceinline__ std::uint64_t load_w1_s2_warp(
++    const std::uint64_t* __restrict__ w1_scale_s2, int e, int tile, int inter_dim, int tid) {
++    if (w1_scale_s2 == nullptr) return (1ULL << 56);
++    const int lane      = tid & 31;
++    const int warp      = tid >> 5;
++    const int warp_row0 = tile * 32 + warp * 4;
++    std::uint64_t s2w_l = (1ULL << 56);
++    if (lane < 4) {
++        const int r = warp_row0 + lane;
++        if (r < inter_dim) {
++            s2w_l = ld_nc_u64(w1_scale_s2 + static_cast<std::int64_t>(e) * inter_dim + r);
++        }
++    }
++    const unsigned lo = __shfl_sync(0xffffffffu, static_cast<unsigned>(s2w_l), lane >> 3);
++    const unsigned hi = __shfl_sync(0xffffffffu, static_cast<unsigned>(s2w_l >> 32), lane >> 3);
++    return static_cast<std::uint64_t>(lo) | (static_cast<std::uint64_t>(hi) << 32);
++}
++
++__device__ __forceinline__ std::uint32_t decode_w1_s2_byte(
++    std::uint64_t s2w, const std::uint8_t* __restrict__ s_row, int kb) {
++    if ((s2w & (1ULL << 56)) == 0ULL) {
++        return static_cast<std::uint32_t>((s2w & 0xFFu) + ((s2w >> (8 + (kb << 1))) & 3u));
++    }
++    std::uint32_t v;
++    asm volatile("ld.global.u8 %0, [%1];" : "=r"(v) : "l"(s_row + kb));
++    return v;
++}
++
+ __device__ __forceinline__ __half2 f16x2_from_e2m1x2(std::uint8_t packed1b) {
+     std::uint32_t out;
+     const std::uint16_t b16 = packed1b;
+@@ -403,6 +466,7 @@ __device__ __forceinline__ void stage_h_lat_to_fp16_smem(const __nv_bfloat16* hp
+ __global__ __launch_bounds__(256, 4) void moe_up_decode_m1_kernel(
+     const __nv_bfloat16* __restrict__ h_lat, const std::int32_t* __restrict__ idx,
+     const std::uint8_t* __restrict__ w1, const std::uint8_t* __restrict__ w1_scale,
++    const std::uint64_t* __restrict__ w1_scale_s2,
+     std::int32_t inter_dim, __half* __restrict__ act_out,
+     const std::uint32_t* __restrict__ w2_live_mask, std::uint32_t* __restrict__ act_mask) {
+     pdl_wait();
+@@ -412,10 +476,12 @@ __global__ __launch_bounds__(256, 4) void moe_up_decode_m1_kernel(
+     const int tid    = static_cast<int>(threadIdx.x);
+     const int row_in = tid >> 3;  // 0..31 (32 rows/CTA, 8 lanes/row)
+     const int sub    = tid & 7;   // 0..7
+-    const int row    = static_cast<int>(blockIdx.x) * 32 + row_in;
++    const int tile   = static_cast<int>(blockIdx.x);
++    const int row    = tile * 32 + row_in;
+ 
+     const int e             = pdl_coherent(idx)[pair];
+     const std::uint64_t pol = l2::policy<l2::Evict::first>();
++    const std::uint64_t s2w = load_w1_s2_warp(w1_scale_s2, e, tile, inter_dim, tid);
+     // Keep both streams in flight across the latent conversion and its two barriers.
+     uint4 w_raw[3];
+     std::uint32_t scale_bits[3];
+@@ -425,9 +491,9 @@ __global__ __launch_bounds__(256, 4) void moe_up_decode_m1_kernel(
+         const std::uint8_t* s_base = w1_scale + row_idx * 24;
+ #pragma unroll
+         for (int p = 0; p < 3; ++p) {
+-            const int kb = p * 8 + sub;
+-            w_raw[p]     = ld_stream_u4(w_base + kb * 16, pol);
+-            asm volatile("ld.global.u8 %0, [%1];" : "=r"(scale_bits[p]) : "l"(s_base + kb));
++            const int kb  = p * 8 + sub;
++            w_raw[p]      = ld_stream_u4(w_base + kb * 16, pol);
++            scale_bits[p] = decode_w1_s2_byte(s2w, s_base, kb);
+         }
+     }
+ 
+@@ -484,6 +550,7 @@ __global__ __launch_bounds__(256, 4) void moe_up_decode_m1_kernel(
+ __device__ __forceinline__ void moe_up_grouped_tile(
+     int tile, int e, int off, int cnt, const std::int32_t* gp, const __nv_bfloat16* h_p,
+     const std::uint8_t* __restrict__ w1, const std::uint8_t* __restrict__ w1_scale,
++    const std::uint64_t* __restrict__ w1_scale_s2,
+     std::int32_t inter_dim, __half* __restrict__ act_out,
+     const std::uint32_t* __restrict__ w2_live_mask, std::uint32_t* __restrict__ act_mask) {
+     const int tid    = static_cast<int>(threadIdx.x);
+@@ -493,8 +560,10 @@ __device__ __forceinline__ void moe_up_grouped_tile(
+ 
+     // Both arrays use the same 32-element block index. Even TP=1 W1 fits in 32 bits.
+     static_assert(std::int64_t{kE} * dims::kExpertInter * (kLatent / 2) <= std::numeric_limits<int>::max());
+-    const int block         = (e * inter_dim + row) * 24 + sub;
+-    const std::uint64_t pol = l2::policy<l2::Evict::first>();
++    const int block             = (e * inter_dim + row) * 24 + sub;
++    const std::uint8_t* s_row   = w1_scale + static_cast<std::int64_t>(e * inter_dim + row) * 24;
++    const std::uint64_t pol     = l2::policy<l2::Evict::first>();
++    const std::uint64_t s2w     = load_w1_s2_warp(w1_scale_s2, e, tile, inter_dim, tid);
+ 
+     __shared__ uint4 s_x[2][3][4][8];
+     __shared__ float s_wmax[3];
+@@ -513,7 +582,7 @@ __device__ __forceinline__ void moe_up_grouped_tile(
+             for (int p = 0; p < 3; ++p) {
+                 const int kb  = block + p * 8;
+                 w_raw[p]      = ld_stream_u4(w1 + kb * 16, pol);
+-                scale_bits[p] = w1_scale[kb];
++                scale_bits[p] = decode_w1_s2_byte(s2w, s_row, p * 8 + sub);
+             }
+         }
+         const int pair          = gp[off];
+@@ -572,7 +641,7 @@ __device__ __forceinline__ void moe_up_grouped_tile(
+             for (int p = 0; p < 3; ++p) {
+                 const int kb             = block + p * 8;
+                 const uint4 w_raw        = ld_stream_u4(w1 + kb * 16, pol);
+-                const float sc           = mx::ue8m0_to_f32(w1_scale[kb]);
++                const float sc           = mx::ue8m0_to_f32(static_cast<std::uint8_t>(decode_w1_s2_byte(s2w, s_row, p * 8 + sub)));
+                 const std::uint32_t w[4] = {w_raw.x, w_raw.y, w_raw.z, w_raw.w};
+                 __half2 bh0              = __float2half2_rn(0.0f);
+                 __half2 bh1              = __float2half2_rn(0.0f);
+@@ -664,6 +733,7 @@ __global__ __launch_bounds__(256, 4) void moe_up_decode_grouped_kernel(
+     const std::int32_t* __restrict__ group_off, const std::int32_t* __restrict__ group_cnt,
+     const std::int32_t* __restrict__ group_pairs, const std::int32_t* __restrict__ num_unique,
+     const std::uint8_t* __restrict__ w1, const std::uint8_t* __restrict__ w1_scale,
++    const std::uint64_t* __restrict__ w1_scale_s2,
+     std::int32_t inter_dim, __half* __restrict__ act_out,
+     const std::uint32_t* __restrict__ w2_live_mask, std::uint32_t* __restrict__ act_mask) {
+     pdl_wait();
+@@ -673,8 +743,8 @@ __global__ __launch_bounds__(256, 4) void moe_up_decode_grouped_kernel(
+     if (u >= *pdl_coherent(num_unique)) return;
+     moe_up_grouped_tile(static_cast<int>(blockIdx.x), pdl_coherent(unique_e)[u],
+                         pdl_coherent(group_off)[u], pdl_coherent(group_cnt)[u],
+-                        pdl_coherent(group_pairs), pdl_coherent(h_lat), w1, w1_scale, inter_dim,
+-                        act_out, w2_live_mask, act_mask);
++                        pdl_coherent(group_pairs), pdl_coherent(h_lat), w1, w1_scale, w1_scale_s2,
++                        inter_dim, act_out, w2_live_mask, act_mask);
+ }
+ 
+ // -----------------------------------------------------------------------------
+@@ -1266,6 +1336,14 @@ __global__ __launch_bounds__(96) void moe_latent_rms_norm_kernel(
+ 
+ }  // namespace
+ 
++void moe_pack_w1_scale_s2(const std::uint8_t* w1_scale, std::int32_t inter_dim,
++                          std::uint64_t* w1_scale_s2, cudaStream_t stream) {
++    const std::int64_t total_rows = static_cast<std::int64_t>(kE) * inter_dim;
++    const unsigned int blocks     = static_cast<unsigned int>((total_rows + 255) / 256);
++    moe_pack_w1_scale_s2_kernel<<<blocks, 256, 0, stream>>>(w1_scale, inter_dim, w1_scale_s2);
++    CUDA_CHECK(cudaGetLastError());
++}
++
+ void moe_pack_w2_col(const std::uint8_t* w2, const std::uint8_t* w2_scale,
+                      std::int32_t inter_dim, std::uint8_t* w2_col,
+                      std::uint8_t* w2_col_scale, std::uint32_t* w2_live_mask,
+@@ -1348,15 +1426,15 @@ void moe_up_decode(const __nv_bfloat16* h_lat, std::int32_t M, const std::int32_
+                         static_cast<unsigned int>(M * kTopK < kE ? M * kTopK : kE));
+         CUDA_CHECK(pdl_launch(moe_up_decode_grouped_kernel, grid, dim3(256), 0, stream, h_lat,
+                               ws->unique_e, ws->group_off, ws->group_cnt, ws->group_pairs,
+-                              ws->num_unique, experts.w1, experts.w1_scale, experts.inter_dim, act,
+-                              live_mask, mask_out));
++                              ws->num_unique, experts.w1, experts.w1_scale, experts.w1_scale_s2,
++                              experts.inter_dim, act, live_mask, mask_out));
+         return;
+     }
+     const dim3 grid(static_cast<unsigned int>(div_up(experts.inter_dim, 32)),
+                     static_cast<unsigned int>(M * kTopK));
+     CUDA_CHECK(pdl_launch(moe_up_decode_m1_kernel, grid, dim3(256), 0, stream, h_lat, idx,
+-                          experts.w1, experts.w1_scale, experts.inter_dim, act, live_mask,
+-                          mask_out));
++                          experts.w1, experts.w1_scale, experts.w1_scale_s2, experts.inter_dim,
++                          act, live_mask, mask_out));
+ }
+ 
+ namespace {
+diff --git a/src/model/weights.cpp b/src/model/weights.cpp
+index 97b18f5..5b25f9f 100644
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -179,11 +179,14 @@ struct Bump {
+         return w;
+     }
+ 
+-    k::Mxfp4Experts alloc_experts(std::int32_t inter, bool sparse_w2 = false) {
++    k::Mxfp4Experts alloc_experts(std::int32_t inter, bool sparse_w2 = false, bool w1_s2 = false) {
+         k::Mxfp4Experts e;
+         e.inter_dim = inter;
+         e.w1        = alloc<std::uint8_t>(static_cast<std::size_t>(kExperts) * inter * (kExpertLatent / 2));
+         e.w1_scale  = alloc<std::uint8_t>(static_cast<std::size_t>(kExperts) * inter * (kExpertLatent / 32));
++        if (w1_s2) {
++            e.w1_scale_s2 = alloc<std::uint64_t>(static_cast<std::size_t>(kExperts) * inter);
++        }
+         e.w2        = alloc<std::uint8_t>(static_cast<std::size_t>(kExperts) * kExpertLatent * (inter / 2));
+         e.w2_scale  = alloc<std::uint8_t>(static_cast<std::size_t>(kExperts) * kExpertLatent * (inter / 32));
+         if (sparse_w2) {
+@@ -406,6 +409,11 @@ void load_mxfp4_experts(const SafetensorsModel& sf, const std::string& prefix,
+         CUDA_CHECK(cudaFreeHost(h_w2s));
+     }
+ 
++    if (dst.w1_scale_s2 != nullptr) {
++        k::moe_pack_w1_scale_s2(dst.w1_scale, inter,
++                                const_cast<std::uint64_t*>(dst.w1_scale_s2), stream);
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++    }
+     if (dst.has_sparse_w2()) {
+         k::moe_pack_w2_col(dst.w2, dst.w2_scale, inter,
+                            const_cast<std::uint8_t*>(dst.w2_col),
+@@ -552,6 +560,7 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     const bool use_nvfp4_shared    = use_mxfp8_scaled && env_on("CHONKENGINE_NVFP4_SHARED", true);
+     const bool use_lbf12_bf16      = env_on("CHONKENGINE_LBF12", true);
+     const bool use_sparse_w2       = env_on("CHONKENGINE_SPARSE_W2", true);
++    const bool use_w1_scale_s2     = env_on("CHONKENGINE_W1_SCALE_S2", true);
+     const bool use_q2_lm_head      = use_mxfp8_head && env_on("CHONKENGINE_Q2_LM_HEAD", true);
+     const bool use_q2_bf16_rescore = use_q2_lm_head && env_on("CHONKENGINE_Q2_LM_HEAD_BF16", true);
+     const bool use_q6_lm_head      = use_mxfp8_head && !use_q2_lm_head && env_on("CHONKENGINE_Q6_LM_HEAD", true);
+@@ -631,7 +640,7 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+                     L.moe.up_proj             = bd.alloc_bf16(kHidden, kExpertLatent / tp, use_lbf12_bf16);
+                     L.moe.shared_w1           = bd.alloc_dense(kSharedInter / tp, kHidden, use_mxfp8_scaled, use_nvfp4_shared);
+                     L.moe.shared_w2           = bd.alloc_dense(kHidden, kSharedInter / tp, use_mxfp8_scaled, use_nvfp4_shared);
+-                    L.moe.experts             = be.alloc_experts(kExpertInter / tp, use_sparse_w2);
++                    L.moe.experts             = be.alloc_experts(kExpertInter / tp, use_sparse_w2, use_w1_scale_s2);
+                 }
+             }
+         }
+@@ -659,7 +668,7 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+             w.mtp_.moe.up_proj    = bd.alloc_bf16(kHidden, kExpertLatent / tp, use_lbf12_bf16);
+             w.mtp_.moe.shared_w1  = bd.alloc_dense(kSharedInter / tp, kHidden, use_mxfp8_scaled, use_nvfp4_mtp);
+             w.mtp_.moe.shared_w2  = bd.alloc_dense(kHidden, kSharedInter / tp, use_mxfp8_scaled, use_nvfp4_mtp);
+-            w.mtp_.moe.experts    = be.alloc_experts(kExpertInter / tp, use_sparse_w2);
++            w.mtp_.moe.experts    = be.alloc_experts(kExpertInter / tp, use_sparse_w2, use_w1_scale_s2);
+             w.mtp_.final_norm     = bd.alloc_f32(kHidden);
+         }
+     };
+diff --git a/tests/test_superkernels.cu b/tests/test_superkernels.cu
+index 8ca2fb0..63bbba8 100644
+--- a/tests/test_superkernels.cu
++++ b/tests/test_superkernels.cu
+@@ -1843,6 +1843,74 @@ void test_q2_screen_lm_head(cudaStream_t stream) {
+ 
+ }  // namespace
+ 
++
++void test_moe_w1_scale_s2(cudaStream_t stream) {
++    constexpr int E = dims::kExperts, L = dims::kExpertLatent, I = dims::kExpertInter / 2;
++    constexpr int K = dims::kTopK, M = 4;
++    std::mt19937 rng(778);
++    const std::size_t w1_sz = static_cast<std::size_t>(E) * I * (L / 2);
++    const std::size_t s1_sz = static_cast<std::size_t>(E) * I * (L / 32);
++    std::vector<std::uint8_t> hw1(w1_sz), hs1(s1_sz);
++    for (auto& b : hw1) b = static_cast<std::uint8_t>(rng() & 0xFFu);
++    // 99% rows span <= 3 (packed fast path), 1% rows span > 3 (exact fallback path).
++    for (int row = 0; row < E * I; ++row) {
++        const std::uint8_t base = static_cast<std::uint8_t>(120 + (rng() % 10));
++        const bool outlier      = (row % 97 == 0);
++        for (int b = 0; b < 24; ++b) {
++            hs1[static_cast<std::size_t>(row) * 24 + b] =
++                static_cast<std::uint8_t>(base + (outlier ? (rng() % 9) : (rng() % 4)));
++        }
++    }
++    std::vector<__nv_bfloat16> hx(M * L);
++    for (auto& v : hx) v = __float2bfloat16((static_cast<int>(rng() % 200) - 100) * 0.02f);
++    std::vector<std::int32_t> hidx(M * K);
++    for (int i = 0; i < M * K; ++i) hidx[i] = static_cast<std::int32_t>(rng() % 16);
++
++    DeviceBuffer dw1(w1_sz), ds1(s1_sz), ds2(static_cast<std::size_t>(E) * I * sizeof(std::uint64_t));
++    DeviceBuffer dx(hx.size() * 2), didx(hidx.size() * 4);
++    DeviceBuffer dact_ref(M * K * I * 2), dact_s2(M * K * I * 2);
++    DeviceBuffer dws(kernels::moe_decode_workspace_bytes(M, 2));
++    auto ws = kernels::make_moe_decode_workspace(dws.p, M, 2);
++
++    CUDA_CHECK(cudaMemcpy(dw1.p, hw1.data(), w1_sz, cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMemcpy(ds1.p, hs1.data(), s1_sz, cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMemcpy(dx.p, hx.data(), hx.size() * 2, cudaMemcpyHostToDevice));
++    CUDA_CHECK(cudaMemcpy(didx.p, hidx.data(), hidx.size() * 4, cudaMemcpyHostToDevice));
++
++    kernels::moe_pack_w1_scale_s2(static_cast<const std::uint8_t*>(ds1.p), I,
++                                  static_cast<std::uint64_t*>(ds2.p), stream);
++
++    kernels::Mxfp4Experts exp_ref{};
++    exp_ref.w1        = static_cast<const std::uint8_t*>(dw1.p);
++    exp_ref.w1_scale  = static_cast<const std::uint8_t*>(ds1.p);
++    exp_ref.inter_dim = I;
++    kernels::Mxfp4Experts exp_s2 = exp_ref;
++    exp_s2.w1_scale_s2           = static_cast<const std::uint64_t*>(ds2.p);
++
++    for (int m_test : {1, 4}) {
++        if (m_test > 1) {
++            kernels::moe_group_decode(static_cast<const std::int32_t*>(didx.p), m_test, ws, stream);
++        }
++        kernels::moe_up_decode(static_cast<const __nv_bfloat16*>(dx.p), m_test,
++                               static_cast<const std::int32_t*>(didx.p), exp_ref,
++                               static_cast<__half*>(dact_ref.p), stream, m_test > 1 ? &ws : nullptr);
++        kernels::moe_up_decode(static_cast<const __nv_bfloat16*>(dx.p), m_test,
++                               static_cast<const std::int32_t*>(didx.p), exp_s2,
++                               static_cast<__half*>(dact_s2.p), stream, m_test > 1 ? &ws : nullptr);
++        CUDA_CHECK(cudaStreamSynchronize(stream));
++        std::vector<std::uint16_t> r0(m_test * K * I), r1(m_test * K * I);
++        CUDA_CHECK(cudaMemcpy(r0.data(), dact_ref.p, r0.size() * 2, cudaMemcpyDeviceToHost));
++        CUDA_CHECK(cudaMemcpy(r1.data(), dact_s2.p, r1.size() * 2, cudaMemcpyDeviceToHost));
++        int diffs = 0;
++        for (std::size_t i = 0; i < r0.size(); ++i) if (r0[i] != r1[i]) ++diffs;
++        if (diffs != 0) {
++            std::cerr << "[FAIL] test_moe_w1_scale_s2 M=" << m_test << " diffs=" << diffs << std::endl;
++            std::exit(1);
++        }
++    }
++    std::cout << "[PASS] test_moe_w1_scale_s2 (0.0f BIT-EXACT M=1,4 incl. span>3 fallback)" << std::endl;
++}
++
+ int main(int argc, char** argv) {
+     const std::string_view mode = argc > 1 ? argv[1] : "";
+     if (argc > 2 || (!mode.empty() && mode != "--dsa-only" && mode != "--dsa-quick" &&
+@@ -1868,6 +1936,7 @@ int main(int argc, char** argv) {
+         test_mxfp4_moe(stream);
+         test_moe_decode_large_m(stream);
+         test_moe_sparse_w2(stream);
++        test_moe_w1_scale_s2(stream);
+         test_gdp_parity(stream);
+     }
+     test_dsa_oracles(stream, mode != "--dsa-quick");
+-- 
+2.43.0
+
