@@ -29,6 +29,7 @@ done
 # IMPORTANT: Do NOT pass --use_fast_math! In isolated A/B testing on GB10 (sm_121a),
 # global --use_fast_math dropped MTP acceptance from 88.5% -> 33.3% due to draft/verify drift.
 cmake -B build -DCMAKE_BUILD_TYPE=Release \
+  -DCHONKENGINE_BUILD_TESTS=ON \
   -DCMAKE_CXX_FLAGS="-O3 -mcpu=native" \
   -DCMAKE_CUDA_FLAGS=""
 
