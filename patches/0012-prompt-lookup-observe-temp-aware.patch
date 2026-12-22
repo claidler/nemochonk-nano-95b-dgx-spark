@@ -1,0 +1,123 @@
+From f48501184f92853b58e5b5613d720157245c8ee9 Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 15:04:53 +0000
+Subject: [PATCH] patch 0012: wire PromptLookup::observe(), temp-aware
+ 0.85/0.93 threshold, and depth=1 MTP refresh
+
+---
+ src/engine/engine.cpp      | 20 +++++++++++++++++++-
+ src/text/prompt_lookup.cpp | 27 ++++++++++++++++++++++-----
+ src/text/prompt_lookup.h   |  1 +
+ 3 files changed, 42 insertions(+), 6 deletions(-)
+
+diff --git a/src/engine/engine.cpp b/src/engine/engine.cpp
+index f9059b7..df5c5d3 100644
+--- a/src/engine/engine.cpp
++++ b/src/engine/engine.cpp
+@@ -1506,11 +1506,22 @@ private:
+                 std::vector<TokenId> proposal(static_cast<std::size_t>(max_l));
+                 const std::size_t n_found =
+                     ctx.empty() ? 0u : static_cast<std::size_t>(req.lookup->propose(ctx, proposal));
++                static const bool lt_pick = []() {
++                    const char* v = std::getenv("CHONKENGINE_LOOKUP_TUNE");
++                    return !(v && v[0] == '0');
++                }();
++                const float l_thr = lt_pick ? (e.sampling.temperature <= 0.1f ? 0.85f : 0.93f)
++                                            : text::PromptLookup::kConfident;
+                 if (n_found > 0 && (backend == SpeculativeBackend::Lookup || !use_mtp_for(req) ||
+-                                    (req.lookup->confident() && n_found >= 4))) {
++                                    (req.lookup->confident(l_thr) && n_found >= 4))) {
+                     lookup_drafts[b].assign(proposal.begin(), proposal.begin() + n_found);
+                     e.override_drafts = lookup_drafts[b];
+                     picked_lookup     = true;
++                    static const bool lt = []() {
++                        const char* v = std::getenv("CHONKENGINE_LOOKUP_TUNE");
++                        return !(v && v[0] == '0');
++                    }();
++                    if (lt) e.max_valid_drafts = 1;
+                 }
+             }
+ 
+@@ -1673,6 +1684,13 @@ private:
+             FinishReason reason = FinishReason::None;
+             bool enter_ctrl     = false;
+             auto round_toks     = o.tokens();
++            static const bool lookup_tune = []() {
++                const char* e = std::getenv("CHONKENGINE_LOOKUP_TUNE");
++                return !(e && e[0] == '0');
++            }();
++            if (lookup_tune && req.lookup && !round_toks.empty()) {
++                req.lookup->observe(round_toks);
++            }
+             if (rem_budget > 0 && round_toks.size() > rem_budget) {
+                 round_toks = round_toks.first(rem_budget);
+             }
+diff --git a/src/text/prompt_lookup.cpp b/src/text/prompt_lookup.cpp
+index 72264a3..ca88677 100644
+--- a/src/text/prompt_lookup.cpp
++++ b/src/text/prompt_lookup.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <bit>
+ #include <cmath>
++#include <cstdlib>
+ #include <utility>
+ 
+ namespace chonkengine::text {
+@@ -134,20 +135,36 @@ void PromptLookup::observe(std::span<const TokenId> committed) {
+     proposal_window_   = -1;
+ }
+ 
++static bool lookup_tune_on() noexcept {
++    static const bool v = []() {
++        const char* e = std::getenv("CHONKENGINE_LOOKUP_TUNE");
++        return !(e && e[0] == '0');
++    }();
++    return v;
++}
++
+ float PromptLookup::log_probability() const noexcept {
+     if (proposal_window_ < 0) { return 0.0F; }
+-    const Estimate& estimate = estimates_[static_cast<std::size_t>(proposal_window_)];
++    const Estimate& estimate   = estimates_[static_cast<std::size_t>(proposal_window_)];
++    const bool tuned           = lookup_tune_on();
++    const std::size_t m_floor  = tuned ? std::size_t{6} : kMatchFloor;
++    const double m_weight      = tuned ? 2.0 : kMatchWeight;
++    const double prior_misses  = tuned ? 2.0 : kPriorMisses;
+     const double matched =
+-        kMatchWeight *
+-        static_cast<double>(proposal_match_ > kMatchFloor ? proposal_match_ - kMatchFloor : 0);
++        m_weight *
++        static_cast<double>(proposal_match_ > m_floor ? proposal_match_ - m_floor : 0);
+     const double probability =
+         (estimate.hits + kPriorHits + matched) /
+-        (estimate.hits + estimate.misses + kPriorHits + kPriorMisses + matched);
++        (estimate.hits + estimate.misses + kPriorHits + prior_misses + matched);
+     return static_cast<float>(std::log(std::clamp(probability, kMinimum, kMaximum)));
+ }
+ 
+ bool PromptLookup::confident() const noexcept {
+-    return proposal_window_ >= 0 && log_probability() >= std::log(kConfident);
++    return confident(lookup_tune_on() ? 0.85F : kConfident);
++}
++
++bool PromptLookup::confident(float threshold) const noexcept {
++    return proposal_window_ >= 0 && log_probability() >= std::log(threshold);
+ }
+ 
+ } // namespace chonkengine::text
+diff --git a/src/text/prompt_lookup.h b/src/text/prompt_lookup.h
+index e30a0fe..ec36f3f 100644
+--- a/src/text/prompt_lookup.h
++++ b/src/text/prompt_lookup.h
+@@ -34,6 +34,7 @@ public:
+     // Whether the last proposal is trusted enough to be verified alone, without drafting: its
+     // per-token estimate is at least kConfident (0.97 is the estimate's ceiling).
+     [[nodiscard]] bool confident() const noexcept;
++    [[nodiscard]] bool confident(float threshold) const noexcept;
+     static constexpr float kConfident = 0.96F;
+ 
+ private:
+-- 
+2.43.0
+
