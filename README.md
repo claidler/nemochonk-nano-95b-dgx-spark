@@ -44,7 +44,9 @@ Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/total
 
 ## Headline Results (Live HTTP Streaming, `reasoning_effort=max`)
 
-Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2× NVIDIA DGX Spark (CUDA 13.0, dual-rail 200GbE RoCEv2 MTU 9000, Cortex-X925 big-core pinning `5-9,15-19`, full 1M context + Pixtral 30L vision):
+Measured via [`ab_bench.py`](ab_bench.py) + concurrent `B=16`/`B=32` bursts on 2× NVIDIA DGX Spark (CUDA 13.0, dual-rail 200GbE RoCEv2 MTU 9000, Cortex-X925 big-core pinning `5-9,15-19`, full 1M context + Pixtral 30L vision).
+
+> **Note on context length:** All benchmark numbers below use **short prompts** (single-sentence prompts for decode, ~3.9K tokens for prefill). Performance is strongly context-length-dependent: at 128K–256K token contexts, per-user decode throughput drops to roughly **20–30 tok/s** due to KV cache memory bandwidth saturation and attention cost scaling linearly with context length. The headline numbers represent short-to-medium context workloads; long-context performance will be significantly lower.
 
 | Stage / Configuration | B=1 Stoch `max` (`temp=1.0`) | B=1 Greedy `max` (`temp=0.0`) | `B=4` | `B=8` | `B=16` | `B=32` | Prefill (`3.9K` tok) | Quality |
 |---|---:|---:|---:|---:|---:|---:|---:|---|
