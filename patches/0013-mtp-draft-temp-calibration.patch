@@ -1,0 +1,72 @@
+From e47b6551538052caa2529a154dd29749330bb123 Mon Sep 17 00:00:00 2001
+From: claidler <claidler@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 05:48:48 +0000
+Subject: [PATCH] Patch 0013: temperature-calibrated MTP draft proposal scaling
+ (0-KL, +3.0% stoch)
+
+---
+ src/model/batch_step_runner.cpp | 27 +++++++++++++++++++++++++--
+ 1 file changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index cd2b97c..f91585a 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <chrono>
++#include <cstdlib>
+ #include <cstring>
+ #include <stdexcept>
+ 
+@@ -36,6 +37,28 @@ struct Bump {
+ 
+ }  // namespace
+ 
++namespace {
++
++// Temperature-calibrated MTP draft proposal scaling (0.0000 KL exact Leviathan / Block Verification):
++// MSE-clipped NVFP4 draft lm_head + MTP layer attenuate draft logit magnitude, and target min_p
++// truncates low-probability tail tokens. Dividing ONLY the draft proposal temperature by `scale`
++// (default 1.50; greedy temp<=0 untouched) concentrates draft draws onto the surviving high-prob
++// trunk modes while keeping target verification 100% exact.
++kernels::SamplingConfig adjust_mtp_draft_sampling(kernels::SamplingConfig cfg) noexcept {
++    static const float scale = []() {
++        const char* v = std::getenv("CHONKENGINE_MTP_DRAFT_TEMP_SCALE");
++        if (!v || !*v) return 1.50f;
++        const float f = std::strtof(v, nullptr);
++        return (f > 0.0f) ? f : 1.0f;
++    }();
++    if (cfg.temperature > 0.0f && scale != 1.0f) {
++        cfg.temperature /= scale;
++    }
++    return cfg;
++}
++
++}  // namespace
++
+ BatchStepRunner::BatchStepRunner(ModelRuntime& rt, bool use_graphs)
+     : rt_(rt), use_graphs_(use_graphs), max_running_(rt.state().max_running()) {
+     if (max_running_ < 1 || max_running_ > kMaxBatchSeqs) {
+@@ -323,7 +346,7 @@ void BatchStepRunner::run_mtp_draft_slot(int32_t slot, int32_t mtp_start_pos, in
+         mtp_in_host_->dpos[d] = (d < depth) ? (d0 + d) : (d0 + depth - 1);
+     }
+     mtp_in_host_->draw_ctr = rt_.next_seq();
+-    mtp_in_host_->cfg      = sampling;
++    mtp_in_host_->cfg      = adjust_mtp_draft_sampling(sampling);
+     mtp_in_host_->cfg.seed = seed;
+ 
+     cudaStream_t s = rt_.stream();
+@@ -535,7 +558,7 @@ void BatchStepRunner::run_mtp_draft_batch(std::span<const MtpBatchJob> jobs) {
+                 std::min(max_pages, (vp > 0) ? std::min(vp, needed_pages) : needed_pages);
+             in.term_toks[b]    = j.commit_toks[static_cast<std::size_t>(j.commit_count - 1)];
+             in.draw_ctr[b]     = rt_.next_seq();
+-            in.cfgs[b]         = j.sampling;
++            in.cfgs[b]         = adjust_mtp_draft_sampling(j.sampling);
+             in.cfgs[b].seed    = j.seed;
+             for (int32_t d = 0; d < kMtpDrafts; ++d) {
+                 in.dpos[d][b] = (d < aj.depth) ? (aj.d0 + d) : -1;
+-- 
+2.43.0
+
