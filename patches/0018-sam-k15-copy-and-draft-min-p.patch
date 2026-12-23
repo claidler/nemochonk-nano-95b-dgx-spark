@@ -1,0 +1,195 @@
+From effa5a015b92aca301df11504c9790a5ef063bee Mon Sep 17 00:00:00 2001
+From: claidler <claidler@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:05:04 +0000
+Subject: [PATCH] Patch 0018: k=15 confident SAM copy drafting (B=1) + MTP
+ draft min_p=0.05 (0.0000 KL)
+
+---
+ src/cache/scheduler.cpp         | 12 ++++++------
+ src/core/model_dims.h           |  4 ++--
+ src/engine/engine.cpp           | 14 ++++++++++----
+ src/engine/speculation.h        |  4 ++--
+ src/model/batch_step_runner.cpp | 26 ++++++++++++++++++++++----
+ src/model/step_kernels.h        |  5 +++--
+ src/text/suffix_automaton.h     | 10 ++++------
+ 7 files changed, 49 insertions(+), 26 deletions(-)
+
+diff --git a/src/cache/scheduler.cpp b/src/cache/scheduler.cpp
+index 6856a5f..4cbe3dd 100644
+--- a/src/cache/scheduler.cpp
++++ b/src/cache/scheduler.cpp
+@@ -89,15 +89,14 @@ int select_batch_spec_width(int active_dec, int default_spec_width) noexcept {
+     int width = default_spec_width;
+     switch (batch_spec_mode()) {
+     case BatchSpecMode::V2Agg:
+-        // B=1 allows up to T=8 (7 drafts); B>=2 caps at T=4 (3 drafts, kBlk=4 -> single SWA
+-        // q_half and tight MoE active-expert footprint) with causal BATCH_SPEC_CONF trimming below.
+-        width = (active_dec <= 1) ? 8 : 4;
++        // B=1 allows up to default_spec_width (up to T=16 for confident lookup); B>=2 caps at T=4.
++        width = (active_dec <= 1) ? default_spec_width : 4;
+         break;
+     case BatchSpecMode::V2T8Mid:
+-        width = (active_dec <= 4) ? 8 : 4;
++        width = (active_dec <= 4) ? default_spec_width : 4;
+         break;
+     case BatchSpecMode::V2T8All:
+-        width = 8;
++        width = default_spec_width;
+         break;
+     case BatchSpecMode::Spec4Hi:
+         if (active_dec >= 9) width = 4;
+@@ -537,7 +536,8 @@ Scheduler::Scheduler(SchedulerConfig config, KvBlockAllocator& kv_alloc,
+     if (config_.max_pending <= 0) {
+         throw std::invalid_argument("Scheduler: max_pending must be positive");
+     }
+-    if (config_.prefill_chunk_size <= 0 || (config_.prefill_chunk_size % dims::kMaxStepTokens) != 0) {
++    const int chunk_align = std::min<int>(dims::kMaxStepTokens, 8);
++    if (config_.prefill_chunk_size <= 0 || (config_.prefill_chunk_size % chunk_align) != 0) {
+         throw std::invalid_argument(
+             "Scheduler: prefill_chunk_size must be a positive multiple of the model step width");
+     }
+diff --git a/src/core/model_dims.h b/src/core/model_dims.h
+index 7c34f61..64ae3e4 100644
+--- a/src/core/model_dims.h
++++ b/src/core/model_dims.h
+@@ -191,7 +191,7 @@ inline constexpr std::int32_t kTokEndModelSettings   = 37;  // [/MODEL_SETTINGS]
+ 
+ // Decode/verify step widths captured as CUDA graphs (anchor + up to 7 drafts = 8 tokens;
+ // MTP uses width 4 = anchor + 3 drafts, prompt lookup uses up to 8 or 16).
+-inline constexpr std::int32_t kMaxStepTokens = 8;
+-inline constexpr std::int32_t kMaxGraphWidth = 8;
++inline constexpr std::int32_t kMaxStepTokens = 16;
++inline constexpr std::int32_t kMaxGraphWidth = 16;
+ 
+ }  // namespace chonkengine::dims
+diff --git a/src/engine/engine.cpp b/src/engine/engine.cpp
+index df5c5d3..0f25503 100644
+--- a/src/engine/engine.cpp
++++ b/src/engine/engine.cpp
+@@ -1497,11 +1497,17 @@ private:
+             bool picked_lookup = false;
+             if ((backend == SpeculativeBackend::Lookup || backend == SpeculativeBackend::Auto) &&
+                 req.lookup && max_sched_drafts >= 1) {
++                static const int32_t lookup_max_k_env = []() {
++                    const char* v = std::getenv("CHONKENGINE_LOOKUP_MAX_K");
++                    return (v && *v) ? std::atoi(v) : (model::kStepMaxTokens - 1);
++                }();
++                const int32_t cfg_max_l = options_.speculative.max_lookup_drafts > 0
++                                              ? static_cast<int32_t>(options_.speculative.max_lookup_drafts)
++                                              : lookup_max_k_env;
++                // Only exceed 7 lookup drafts when B == 1 so multi-user batches stay compact.
++                const int32_t b_cap_l = (B == 1) ? cfg_max_l : std::min<int32_t>(cfg_max_l, 7);
+                 const int max_l = static_cast<int>(std::min<int32_t>(
+-                    options_.speculative.max_lookup_drafts > 0
+-                        ? static_cast<int32_t>(options_.speculative.max_lookup_drafts)
+-                        : (model::kStepMaxTokens - 1),
+-                    max_sched_drafts));
++                    std::clamp<int32_t>(b_cap_l, 1, model::kStepMaxTokens - 1), max_sched_drafts));
+                 const auto ctx = scheduler_->decode_context(de);
+                 std::vector<TokenId> proposal(static_cast<std::size_t>(max_l));
+                 const std::size_t n_found =
+diff --git a/src/engine/speculation.h b/src/engine/speculation.h
+index 56e7bd7..36affb7 100644
+--- a/src/engine/speculation.h
++++ b/src/engine/speculation.h
+@@ -89,11 +89,11 @@ struct SpecSourceStats {
+ 
+ class SpeculationController {
+  public:
+-  static constexpr int kMaxWidth = 8;
++  static constexpr int kMaxWidth = 16;
+   static constexpr int kMaxMtpDrafts = 3;
+   static constexpr int kMaxDflashDrafts = 7;
+   static constexpr int kMaxModelDrafts = 7;
+-  static constexpr int kMaxLookupDrafts = 7;
++  static constexpr int kMaxLookupDrafts = 15;
+   static constexpr std::array<int, 3> kLookupWindows{8, 4, 2};
+   static constexpr std::array<double, kMaxModelDrafts> kMtpAcceptance{
+       0.7, 0.65, 0.65, 0.60, 0.55, 0.50, 0.45};
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index f91585a..593c20b 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -51,8 +51,13 @@ kernels::SamplingConfig adjust_mtp_draft_sampling(kernels::SamplingConfig cfg) n
+         const float f = std::strtof(v, nullptr);
+         return (f > 0.0f) ? f : 1.0f;
+     }();
+-    if (cfg.temperature > 0.0f && scale != 1.0f) {
+-        cfg.temperature /= scale;
++    static const float draft_min_p = []() {
++        const char* v = std::getenv("CHONKENGINE_MTP_DRAFT_MIN_P");
++        return (v && *v) ? std::strtof(v, nullptr) : 0.05f;
++    }();
++    if (cfg.temperature > 0.0f) {
++        if (scale != 1.0f) cfg.temperature /= scale;
++        if (draft_min_p > cfg.min_p) cfg.min_p = draft_min_p;
+     }
+     return cfg;
+ }
+@@ -868,8 +873,21 @@ std::vector<BatchDecodeOutput> BatchStepRunner::step(std::span<const BatchDecode
+         max_drafts = std::max(max_drafts, p.draft_count);
+     }
+ 
+-    const int32_t B_bucket = select_batch_bucket(B);
+-    const int32_t T_bucket = 1 + max_drafts;
++    const int32_t B_bucket     = select_batch_bucket(B);
++    const int32_t max_t_for_b  = std::min<int32_t>(kStepMaxTokens, kMaxBatchTokens / B_bucket);
++    if (1 + max_drafts > max_t_for_b) {
++        max_drafts = max_t_for_b - 1;
++        for (int32_t b = 0; b < B; ++b) {
++            if (plans[static_cast<std::size_t>(b)].draft_count > max_drafts) {
++                plans[static_cast<std::size_t>(b)].draft_count = max_drafts;
++                plans[static_cast<std::size_t>(b)].forced_cnt =
++                    std::min(plans[static_cast<std::size_t>(b)].forced_cnt, max_drafts);
++            }
++        }
++    }
++    const int32_t raw_t = 1 + max_drafts;
++    const int32_t T_bucket =
++        (raw_t <= 8) ? raw_t : std::min<int32_t>(max_t_for_b, (raw_t <= 12) ? 12 : 16);
+     int32_t max_end_pos    = 1;
+     for (int32_t b = 0; b < B; ++b) {
+         max_end_pos = std::max(max_end_pos,
+diff --git a/src/model/step_kernels.h b/src/model/step_kernels.h
+index b7a1559..023325b 100644
+--- a/src/model/step_kernels.h
++++ b/src/model/step_kernels.h
+@@ -12,10 +12,11 @@
+ 
+ namespace chonkengine::model {
+ 
+-inline constexpr int32_t kStepMaxTokens  = dims::kMaxStepTokens;  // 8
++inline constexpr int32_t kStepMaxTokens  = dims::kMaxStepTokens;  // 16
+ inline constexpr int32_t kMtpDrafts      = dims::kMtpDepth;       // 3
+ inline constexpr int32_t kMaxBatchSeqs   = 32;
+-inline constexpr int32_t kMaxBatchTokens = kMaxBatchSeqs * kStepMaxTokens;  // 256
++// Keep kMaxBatchTokens = 256: B <= 2 can use T <= 16 (32 toks), B > 2 uses T <= 4 (<= 128 toks).
++inline constexpr int32_t kMaxBatchTokens = 256;
+ 
+ struct alignas(16) BatchStepInDev {
+     int32_t tokens[kMaxBatchTokens];        // [B * T], 0 for padded seqs
+diff --git a/src/text/suffix_automaton.h b/src/text/suffix_automaton.h
+index 93dd91d..138cb2e 100644
+--- a/src/text/suffix_automaton.h
++++ b/src/text/suffix_automaton.h
+@@ -133,13 +133,11 @@ public:
+     static int adaptive_draft_len(int match_len, int max_draft) {
+         int clamped_max = std::clamp(max_draft, 0, kMaxDraftTokens);
+         if (clamped_max <= 0 || match_len <= 0) return 0;
+-        if (match_len <= 2)  return std::min(clamped_max, match_len);
+-        if (match_len == 3)  return std::min(clamped_max, 3);
++        if (match_len <= 3)  return std::min(clamped_max, match_len);
+         if (match_len <= 5)  return std::min(clamped_max, 6);
+-        if (match_len <= 9)  return std::min(clamped_max, 10);
+-        if (match_len <= 15) return std::min(clamped_max, 16);
+-        if (match_len <= 23) return std::min(clamped_max, 24);
+-        return std::min(clamped_max, 31);
++        if (match_len <= 11) return std::min(clamped_max, 7);
++        if (match_len <= 17) return std::min(clamped_max, 11);
++        return std::min(clamped_max, 15);
+     }
+ 
+     // Propose up to `min(max_draft, adaptive_draft_len(match_len))` continuation tokens
+-- 
+2.43.0
+

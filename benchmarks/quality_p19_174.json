@@ -1,0 +1,1625 @@
+{
+  "summary": {
+    "label": "ship_p14_p19",
+    "effort": "max",
+    "temperature": 0.0,
+    "min_p": 0.005,
+    "wall_seconds": 169.94,
+    "total_passed": 160,
+    "total_tasks": 174,
+    "total_accuracy": 91.95,
+    "total_completion_tokens": 46689,
+    "domains": {
+      "math_cot": {
+        "passed": 47,
+        "total": 50,
+        "accuracy": 94.0,
+        "completion_tokens": 15558
+      },
+      "python_code": {
+        "passed": 19,
+        "total": 30,
+        "accuracy": 63.33,
+        "completion_tokens": 22477
+      },
+      "stem_logic": {
+        "passed": 30,
+        "total": 30,
+        "accuracy": 100.0,
+        "completion_tokens": 3262
+      },
+      "tool_calling": {
+        "passed": 20,
+        "total": 20,
+        "accuracy": 100.0,
+        "completion_tokens": 2009
+      },
+      "json_schema": {
+        "passed": 20,
+        "total": 20,
+        "accuracy": 100.0,
+        "completion_tokens": 1869
+      },
+      "long_context": {
+        "passed": 12,
+        "total": 12,
+        "accuracy": 100.0,
+        "completion_tokens": 600
+      },
+      "pixtral_vis": {
+        "passed": 12,
+        "total": 12,
+        "accuracy": 100.0,
+        "completion_tokens": 914
+      }
+    }
+  },
+  "results": [
+    {
+      "id": "math_02",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=390 exp=390.0",
+      "latency_s": 2.914,
+      "prompt_tokens": 78,
+      "completion_tokens": 149
+    },
+    {
+      "id": "math_05",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=20 exp=20.0",
+      "latency_s": 3.036,
+      "prompt_tokens": 61,
+      "completion_tokens": 153
+    },
+    {
+      "id": "math_04",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2716 exp=2716.0",
+      "latency_s": 3.198,
+      "prompt_tokens": 37,
+      "completion_tokens": 157
+    },
+    {
+      "id": "math_06",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=205 exp=205.0",
+      "latency_s": 3.522,
+      "prompt_tokens": 52,
+      "completion_tokens": 175
+    },
+    {
+      "id": "math_07",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=1 exp=1.0",
+      "latency_s": 3.845,
+      "prompt_tokens": 41,
+      "completion_tokens": 179
+    },
+    {
+      "id": "math_00",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=318 exp=318.0",
+      "latency_s": 5.516,
+      "prompt_tokens": 79,
+      "completion_tokens": 270
+    },
+    {
+      "id": "math_01",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2418 exp=2418.0",
+      "latency_s": 6.437,
+      "prompt_tokens": 47,
+      "completion_tokens": 336
+    },
+    {
+      "id": "math_08",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=15 exp=15.0",
+      "latency_s": 3.641,
+      "prompt_tokens": 55,
+      "completion_tokens": 187
+    },
+    {
+      "id": "math_03",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=126 exp=126.0",
+      "latency_s": 7.133,
+      "prompt_tokens": 49,
+      "completion_tokens": 334
+    },
+    {
+      "id": "math_11",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=1820 exp=1820.0",
+      "latency_s": 3.906,
+      "prompt_tokens": 56,
+      "completion_tokens": 183
+    },
+    {
+      "id": "math_14",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=3 exp=3.0",
+      "latency_s": 3.354,
+      "prompt_tokens": 42,
+      "completion_tokens": 169
+    },
+    {
+      "id": "math_15",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2160 exp=2160.0",
+      "latency_s": 4.155,
+      "prompt_tokens": 45,
+      "completion_tokens": 201
+    },
+    {
+      "id": "math_16",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=4.8 exp=4.8",
+      "latency_s": 4.217,
+      "prompt_tokens": 76,
+      "completion_tokens": 225
+    },
+    {
+      "id": "math_12",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=34650 exp=34650.0",
+      "latency_s": 7.659,
+      "prompt_tokens": 41,
+      "completion_tokens": 400
+    },
+    {
+      "id": "math_09",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=16.7 exp=16.7",
+      "latency_s": 8.946,
+      "prompt_tokens": 68,
+      "completion_tokens": 448
+    },
+    {
+      "id": "math_18",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=66 exp=66.0",
+      "latency_s": 2.412,
+      "prompt_tokens": 59,
+      "completion_tokens": 124
+    },
+    {
+      "id": "math_13",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=1080 exp=1080.0",
+      "latency_s": 6.807,
+      "prompt_tokens": 71,
+      "completion_tokens": 337
+    },
+    {
+      "id": "math_17",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=31 exp=31.0",
+      "latency_s": 5.308,
+      "prompt_tokens": 39,
+      "completion_tokens": 264
+    },
+    {
+      "id": "math_10",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=23 exp=23.0",
+      "latency_s": 9.781,
+      "prompt_tokens": 62,
+      "completion_tokens": 487
+    },
+    {
+      "id": "math_20",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=29 exp=29.0",
+      "latency_s": 2.211,
+      "prompt_tokens": 49,
+      "completion_tokens": 107
+    },
+    {
+      "id": "math_19",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=5 exp=5.0",
+      "latency_s": 3.677,
+      "prompt_tokens": 36,
+      "completion_tokens": 177
+    },
+    {
+      "id": "math_21",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=37 exp=37.0",
+      "latency_s": 4.165,
+      "prompt_tokens": 61,
+      "completion_tokens": 214
+    },
+    {
+      "id": "math_26",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=610 exp=610.0",
+      "latency_s": 3.267,
+      "prompt_tokens": 53,
+      "completion_tokens": 177
+    },
+    {
+      "id": "math_22",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=9 exp=9.0",
+      "latency_s": 4.839,
+      "prompt_tokens": 58,
+      "completion_tokens": 250
+    },
+    {
+      "id": "math_27",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2500 exp=2500.0",
+      "latency_s": 3.84,
+      "prompt_tokens": 38,
+      "completion_tokens": 186
+    },
+    {
+      "id": "math_25",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=30 exp=30.0",
+      "latency_s": 5.046,
+      "prompt_tokens": 35,
+      "completion_tokens": 258
+    },
+    {
+      "id": "math_24",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=19 exp=19.0",
+      "latency_s": 6.75,
+      "prompt_tokens": 46,
+      "completion_tokens": 349
+    },
+    {
+      "id": "math_31",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=150 exp=150.0",
+      "latency_s": 2.373,
+      "prompt_tokens": 55,
+      "completion_tokens": 119
+    },
+    {
+      "id": "math_29",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2520 exp=2520.0",
+      "latency_s": 3.677,
+      "prompt_tokens": 43,
+      "completion_tokens": 178
+    },
+    {
+      "id": "math_23",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=8 exp=8.0",
+      "latency_s": 7.299,
+      "prompt_tokens": 48,
+      "completion_tokens": 367
+    },
+    {
+      "id": "math_30",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=110 exp=110.0",
+      "latency_s": 4.322,
+      "prompt_tokens": 48,
+      "completion_tokens": 230
+    },
+    {
+      "id": "math_32",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=22 exp=22.0",
+      "latency_s": 3.585,
+      "prompt_tokens": 50,
+      "completion_tokens": 175
+    },
+    {
+      "id": "math_35",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=2047 exp=2047.0",
+      "latency_s": 2.567,
+      "prompt_tokens": 45,
+      "completion_tokens": 127
+    },
+    {
+      "id": "math_33",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=21 exp=21.0",
+      "latency_s": 4.014,
+      "prompt_tokens": 40,
+      "completion_tokens": 209
+    },
+    {
+      "id": "math_34",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=20 exp=20.0",
+      "latency_s": 3.822,
+      "prompt_tokens": 48,
+      "completion_tokens": 184
+    },
+    {
+      "id": "math_28",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=36 exp=36.0",
+      "latency_s": 8.664,
+      "prompt_tokens": 60,
+      "completion_tokens": 426
+    },
+    {
+      "id": "math_36",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=11 exp=11.0",
+      "latency_s": 4.26,
+      "prompt_tokens": 55,
+      "completion_tokens": 207
+    },
+    {
+      "id": "math_38",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=288 exp=288.0",
+      "latency_s": 3.166,
+      "prompt_tokens": 43,
+      "completion_tokens": 158
+    },
+    {
+      "id": "math_37",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=90 exp=90.0",
+      "latency_s": 5.212,
+      "prompt_tokens": 41,
+      "completion_tokens": 243
+    },
+    {
+      "id": "math_39",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=80 exp=80.0",
+      "latency_s": 6.703,
+      "prompt_tokens": 47,
+      "completion_tokens": 359
+    },
+    {
+      "id": "math_41",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=43 exp=43.0",
+      "latency_s": 8.838,
+      "prompt_tokens": 42,
+      "completion_tokens": 460
+    },
+    {
+      "id": "math_47",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=7 exp=7.0",
+      "latency_s": 4.098,
+      "prompt_tokens": 52,
+      "completion_tokens": 226
+    },
+    {
+      "id": "math_48",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=54 exp=54.0",
+      "latency_s": 2.417,
+      "prompt_tokens": 39,
+      "completion_tokens": 114
+    },
+    {
+      "id": "math_42",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=266 exp=266.0",
+      "latency_s": 10.759,
+      "prompt_tokens": 50,
+      "completion_tokens": 559
+    },
+    {
+      "id": "math_49",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=220 exp=220.0",
+      "latency_s": 2.231,
+      "prompt_tokens": 58,
+      "completion_tokens": 108
+    },
+    {
+      "id": "math_44",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=512 exp=512.0",
+      "latency_s": 11.28,
+      "prompt_tokens": 74,
+      "completion_tokens": 616
+    },
+    {
+      "id": "math_40",
+      "domain": "math_cot",
+      "pass": false,
+      "detail": "got=None exp=24.0",
+      "latency_s": 20.07,
+      "prompt_tokens": 60,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "math_45",
+      "domain": "math_cot",
+      "pass": true,
+      "detail": "got=126 exp=126.0",
+      "latency_s": 18.429,
+      "prompt_tokens": 53,
+      "completion_tokens": 925
+    },
+    {
+      "id": "math_43",
+      "domain": "math_cot",
+      "pass": false,
+      "detail": "got=None exp=1464.0",
+      "latency_s": 19.647,
+      "prompt_tokens": 57,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_two_sum",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 9.681,
+      "prompt_tokens": 73,
+      "completion_tokens": 472
+    },
+    {
+      "id": "code_merge_intervals",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 9.202,
+      "prompt_tokens": 61,
+      "completion_tokens": 457
+    },
+    {
+      "id": "math_46",
+      "domain": "math_cot",
+      "pass": false,
+      "detail": "got=None exp=35.0",
+      "latency_s": 20.771,
+      "prompt_tokens": 64,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_longest_pal",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 12.392,
+      "prompt_tokens": 59,
+      "completion_tokens": 626
+    },
+    {
+      "id": "code_lis",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 5.435,
+      "prompt_tokens": 58,
+      "completion_tokens": 269
+    },
+    {
+      "id": "code_edit_dist",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 9.859,
+      "prompt_tokens": 54,
+      "completion_tokens": 516
+    },
+    {
+      "id": "code_subarray_sum",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 5.593,
+      "prompt_tokens": 55,
+      "completion_tokens": 301
+    },
+    {
+      "id": "code_valid_parens",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 12.223,
+      "prompt_tokens": 52,
+      "completion_tokens": 611
+    },
+    {
+      "id": "code_coin_change",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "  File \"/tmp/tmpbc3anpsj.py\", line 1\n    ```python\n    ^\nSyntaxError: invalid syntax\n",
+      "latency_s": 20.109,
+      "prompt_tokens": 64,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_dijkstra",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 11.832,
+      "prompt_tokens": 76,
+      "completion_tokens": 601
+    },
+    {
+      "id": "code_rle",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 10.225,
+      "prompt_tokens": 73,
+      "completion_tokens": 528
+    },
+    {
+      "id": "code_topo_sort",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 16.384,
+      "prompt_tokens": 67,
+      "completion_tokens": 810
+    },
+    {
+      "id": "code_roman_to_int",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 6.76,
+      "prompt_tokens": 42,
+      "completion_tokens": 365
+    },
+    {
+      "id": "code_lru",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 15.722,
+      "prompt_tokens": 69,
+      "completion_tokens": 796
+    },
+    {
+      "id": "code_max_subarray",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 7.317,
+      "prompt_tokens": 50,
+      "completion_tokens": 372
+    },
+    {
+      "id": "code_kth_largest",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 10.122,
+      "prompt_tokens": 59,
+      "completion_tokens": 486
+    },
+    {
+      "id": "code_eval_rpn",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 15.155,
+      "prompt_tokens": 51,
+      "completion_tokens": 764
+    },
+    {
+      "id": "code_word_break",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "(most recent call last):\n  File \"/tmp/tmpw138imes.py\", line 3, in <module>\n    assert word_break('leetcode', ['leet','code']) is True\n           ^^^^^^^^^^\nNameError: name 'word_break' is not defined\n",
+      "latency_s": 20.928,
+      "prompt_tokens": 47,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_spiral_matrix",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "  File \"/tmp/tmpede658vk.py\", line 1\n    ```python\n    ^\nSyntaxError: invalid syntax\n",
+      "latency_s": 19.816,
+      "prompt_tokens": 46,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_group_anagrams",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 14.03,
+      "prompt_tokens": 53,
+      "completion_tokens": 678
+    },
+    {
+      "id": "code_next_perm",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "most recent call last):\n  File \"/tmp/tmpfwyoefzt.py\", line 3, in <module>\n    assert next_permutation([1,2,3]) == [1,3,2]\n           ^^^^^^^^^^^^^^^^\nNameError: name 'next_permutation' is not defined\n",
+      "latency_s": 20.468,
+      "prompt_tokens": 59,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_trapping_rain",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "back (most recent call last):\n  File \"/tmp/tmpy_pj1v77.py\", line 3, in <module>\n    assert trap_water([0,1,0,2,1,0,1,3,2,1,2,1]) == 6\n           ^^^^^^^^^^\nNameError: name 'trap_water' is not defined\n",
+      "latency_s": 19.771,
+      "prompt_tokens": 43,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_median_two",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "File \"/tmp/tmpf13btjgc.py\", line 3, in <module>\n    assert abs(median_sorted_arrays([1,3], [2]) - 2.0) < 1e-6\n               ^^^^^^^^^^^^^^^^^^^^\nNameError: name 'median_sorted_arrays' is not defined\n",
+      "latency_s": 20.351,
+      "prompt_tokens": 49,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "code_min_window",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "ent call last):\n  File \"/tmp/tmp25y7sw6v.py\", line 3, in <module>\n    assert min_window_sub('ADOBECODEBANC', 'ABC') == 'BANC'\n           ^^^^^^^^^^^^^^\nNameError: name 'min_window_sub' is not defined\n",
+      "latency_s": 20.899,
+      "prompt_tokens": 66,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "stem_00",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.033,
+      "prompt_tokens": 61,
+      "completion_tokens": 49
+    },
+    {
+      "id": "code_lcs",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 12.583,
+      "prompt_tokens": 54,
+      "completion_tokens": 651
+    },
+    {
+      "id": "stem_01",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 2.356,
+      "prompt_tokens": 70,
+      "completion_tokens": 112
+    },
+    {
+      "id": "stem_02",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 0.985,
+      "prompt_tokens": 55,
+      "completion_tokens": 45
+    },
+    {
+      "id": "stem_04",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 1.076,
+      "prompt_tokens": 57,
+      "completion_tokens": 51
+    },
+    {
+      "id": "stem_03",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.111,
+      "prompt_tokens": 64,
+      "completion_tokens": 93
+    },
+    {
+      "id": "code_n_queens",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "Traceback (most recent call last):\n  File \"/tmp/tmpjr_w7mau.py\", line 3, in <module>\n    assert count_n_queens(1) == 1\n           ^^^^^^^^^^^^^^\nNameError: name 'count_n_queens' is not defined\n",
+      "latency_s": 20.752,
+      "prompt_tokens": 55,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "stem_05",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.416,
+      "prompt_tokens": 58,
+      "completion_tokens": 116
+    },
+    {
+      "id": "stem_06",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=A exp=A",
+      "latency_s": 2.347,
+      "prompt_tokens": 59,
+      "completion_tokens": 112
+    },
+    {
+      "id": "stem_08",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 0.965,
+      "prompt_tokens": 56,
+      "completion_tokens": 41
+    },
+    {
+      "id": "code_trie",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 17.133,
+      "prompt_tokens": 61,
+      "completion_tokens": 890
+    },
+    {
+      "id": "stem_10",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=A exp=A",
+      "latency_s": 1.591,
+      "prompt_tokens": 55,
+      "completion_tokens": 76
+    },
+    {
+      "id": "stem_07",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.922,
+      "prompt_tokens": 64,
+      "completion_tokens": 132
+    },
+    {
+      "id": "stem_09",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.821,
+      "prompt_tokens": 59,
+      "completion_tokens": 132
+    },
+    {
+      "id": "stem_11",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.735,
+      "prompt_tokens": 43,
+      "completion_tokens": 81
+    },
+    {
+      "id": "stem_12",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.791,
+      "prompt_tokens": 59,
+      "completion_tokens": 82
+    },
+    {
+      "id": "code_decode_ways",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "Traceback (most recent call last):\n  File \"/tmp/tmps10ucxj1.py\", line 3, in <module>\n    assert num_decodings('12') == 2\n           ^^^^^^^^^^^^^\nNameError: name 'num_decodings' is not defined\n",
+      "latency_s": 20.894,
+      "prompt_tokens": 55,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "stem_14",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.269,
+      "prompt_tokens": 52,
+      "completion_tokens": 102
+    },
+    {
+      "id": "stem_13",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 3.197,
+      "prompt_tokens": 62,
+      "completion_tokens": 150
+    },
+    {
+      "id": "stem_18",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.791,
+      "prompt_tokens": 65,
+      "completion_tokens": 75
+    },
+    {
+      "id": "stem_17",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.385,
+      "prompt_tokens": 66,
+      "completion_tokens": 114
+    },
+    {
+      "id": "stem_19",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.192,
+      "prompt_tokens": 51,
+      "completion_tokens": 103
+    },
+    {
+      "id": "stem_16",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=D exp=D",
+      "latency_s": 3.95,
+      "prompt_tokens": 56,
+      "completion_tokens": 177
+    },
+    {
+      "id": "stem_20",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.041,
+      "prompt_tokens": 69,
+      "completion_tokens": 90
+    },
+    {
+      "id": "stem_21",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.511,
+      "prompt_tokens": 62,
+      "completion_tokens": 69
+    },
+    {
+      "id": "stem_22",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 1.297,
+      "prompt_tokens": 55,
+      "completion_tokens": 58
+    },
+    {
+      "id": "code_jump_game",
+      "domain": "python_code",
+      "pass": true,
+      "detail": "ok",
+      "latency_s": 21.146,
+      "prompt_tokens": 60,
+      "completion_tokens": 1020
+    },
+    {
+      "id": "stem_23",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.428,
+      "prompt_tokens": 48,
+      "completion_tokens": 58
+    },
+    {
+      "id": "stem_24",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 1.883,
+      "prompt_tokens": 61,
+      "completion_tokens": 82
+    },
+    {
+      "id": "code_islands",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "l last):\n  File \"/tmp/tmpt1wb1sqg.py\", line 3, in <module>\n    assert num_islands([['1','1','0'],['1','0','0'],['0','0','1']]) == 2\n           ^^^^^^^^^^^\nNameError: name 'num_islands' is not defined\n",
+      "latency_s": 22.176,
+      "prompt_tokens": 54,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "stem_27",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 2.264,
+      "prompt_tokens": 51,
+      "completion_tokens": 99
+    },
+    {
+      "id": "stem_28",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=C exp=C",
+      "latency_s": 2.398,
+      "prompt_tokens": 58,
+      "completion_tokens": 104
+    },
+    {
+      "id": "stem_25",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 3.355,
+      "prompt_tokens": 49,
+      "completion_tokens": 136
+    },
+    {
+      "id": "code_knapsack",
+      "domain": "python_code",
+      "pass": false,
+      "detail": "ack (most recent call last):\n  File \"/tmp/tmpj6u11hn2.py\", line 3, in <module>\n    assert knapsack_01([1,3,4,5], [1,4,5,7], 7) == 9\n           ^^^^^^^^^^^\nNameError: name 'knapsack_01' is not defined\n",
+      "latency_s": 22.136,
+      "prompt_tokens": 55,
+      "completion_tokens": 1024
+    },
+    {
+      "id": "tool_00",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'Berlin', 'unit': 'celsius'}",
+      "latency_s": 1.538,
+      "prompt_tokens": 383,
+      "completion_tokens": 57
+    },
+    {
+      "id": "stem_15",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=D exp=D",
+      "latency_s": 9.567,
+      "prompt_tokens": 44,
+      "completion_tokens": 416
+    },
+    {
+      "id": "tool_01",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'New York', 'unit': 'fahrenheit'}",
+      "latency_s": 1.881,
+      "prompt_tokens": 383,
+      "completion_tokens": 70
+    },
+    {
+      "id": "stem_29",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=B exp=B",
+      "latency_s": 2.871,
+      "prompt_tokens": 48,
+      "completion_tokens": 107
+    },
+    {
+      "id": "tool_03",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'amount': 250, 'from_currency': 'EUR', 'to_currency': 'USD'}",
+      "latency_s": 1.739,
+      "prompt_tokens": 380,
+      "completion_tokens": 62
+    },
+    {
+      "id": "stem_26",
+      "domain": "stem_logic",
+      "pass": true,
+      "detail": "got=A exp=A",
+      "latency_s": 5.182,
+      "prompt_tokens": 69,
+      "completion_tokens": 200
+    },
+    {
+      "id": "tool_02",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-07-15', 'destination': 'SFO', 'origin': 'MUC', 'passengers': 2}",
+      "latency_s": 3.202,
+      "prompt_tokens": 394,
+      "completion_tokens": 120
+    },
+    {
+      "id": "tool_09",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'Zurich', 'unit': 'celsius'}",
+      "latency_s": 1.416,
+      "prompt_tokens": 382,
+      "completion_tokens": 58
+    },
+    {
+      "id": "tool_04",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-08-01', 'duration_minutes': 45, 'title': 'Architecture Review'}",
+      "latency_s": 3.009,
+      "prompt_tokens": 392,
+      "completion_tokens": 120
+    },
+    {
+      "id": "tool_05",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'Tokyo', 'unit': 'celsius'}",
+      "latency_s": 3.461,
+      "prompt_tokens": 111,
+      "completion_tokens": 84
+    },
+    {
+      "id": "tool_10",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-11-20', 'destination': 'JFK', 'origin': 'LHR', 'passengers': 1}",
+      "latency_s": 2.104,
+      "prompt_tokens": 392,
+      "completion_tokens": 89
+    },
+    {
+      "id": "tool_07",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'amount': 1000, 'from_currency': 'JPY', 'to_currency': 'GBP'}",
+      "latency_s": 3.126,
+      "prompt_tokens": 383,
+      "completion_tokens": 76
+    },
+    {
+      "id": "tool_11",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'amount': 99.5, 'from_currency': 'USD', 'to_currency': 'CHF'}",
+      "latency_s": 2.055,
+      "prompt_tokens": 382,
+      "completion_tokens": 78
+    },
+    {
+      "id": "tool_08",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-10-05', 'duration_minutes': 30, 'title': 'Standup'}",
+      "latency_s": 3.569,
+      "prompt_tokens": 121,
+      "completion_tokens": 94
+    },
+    {
+      "id": "tool_12",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-12-01', 'duration_minutes': 60, 'title': 'Demo Day'}",
+      "latency_s": 2.612,
+      "prompt_tokens": 392,
+      "completion_tokens": 108
+    },
+    {
+      "id": "tool_13",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'Sydney', 'unit': 'celsius'}",
+      "latency_s": 2.277,
+      "prompt_tokens": 383,
+      "completion_tokens": 57
+    },
+    {
+      "id": "tool_14",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-06-12', 'destination': 'SIN', 'origin': 'CDG', 'passengers': 3}",
+      "latency_s": 2.306,
+      "prompt_tokens": 393,
+      "completion_tokens": 89
+    },
+    {
+      "id": "tool_17",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'city': 'Austin', 'unit': 'fahrenheit'}",
+      "latency_s": 1.75,
+      "prompt_tokens": 380,
+      "completion_tokens": 64
+    },
+    {
+      "id": "tool_15",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'amount': 500, 'from_currency': 'GBP', 'to_currency': 'EUR'}",
+      "latency_s": 2.813,
+      "prompt_tokens": 117,
+      "completion_tokens": 71
+    },
+    {
+      "id": "tool_06",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-09-10', 'destination': 'NRT', 'origin': 'FRA'}",
+      "latency_s": 6.737,
+      "prompt_tokens": 391,
+      "completion_tokens": 164
+    },
+    {
+      "id": "tool_16",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-05-04', 'duration_minutes': 90, 'title': 'Sprint Planning'}",
+      "latency_s": 3.961,
+      "prompt_tokens": 392,
+      "completion_tokens": 106
+    },
+    {
+      "id": "tool_18",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "args={'date': '2026-08-22', 'destination': 'BOS', 'origin': 'AMS'}",
+      "latency_s": 3.607,
+      "prompt_tokens": 388,
+      "completion_tokens": 144
+    },
+    {
+      "id": "json_00",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'capital': 'Berlin', 'continent': 'Europe'}",
+      "latency_s": 3.014,
+      "prompt_tokens": 90,
+      "completion_tokens": 72
+    },
+    {
+      "id": "json_03",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'symbol': 'O', 'atomic_number': 8}",
+      "latency_s": 2.906,
+      "prompt_tokens": 74,
+      "completion_tokens": 75
+    },
+    {
+      "id": "json_02",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'product': 210, 'is_even': True}",
+      "latency_s": 3.849,
+      "prompt_tokens": 80,
+      "completion_tokens": 99
+    },
+    {
+      "id": "json_01",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'primes': [2, 3, 5, 7, 11]}",
+      "latency_s": 4.184,
+      "prompt_tokens": 85,
+      "completion_tokens": 105
+    },
+    {
+      "id": "json_05",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'name': 'Elena Rostova', 'age': 38, 'city': 'Vienna'}",
+      "latency_s": 3.054,
+      "prompt_tokens": 99,
+      "completion_tokens": 78
+    },
+    {
+      "id": "json_06",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'capital': 'Tokyo', 'island_nation': True, 'currency_code': 'JPY'}",
+      "latency_s": 3.196,
+      "prompt_tokens": 97,
+      "completion_tokens": 82
+    },
+    {
+      "id": "json_08",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'r': 0, 'g': 255, 'b': 0}",
+      "latency_s": 2.243,
+      "prompt_tokens": 81,
+      "completion_tokens": 56
+    },
+    {
+      "id": "json_04",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'sentiment': 'positive', 'confidence': 0.99}",
+      "latency_s": 4.674,
+      "prompt_tokens": 93,
+      "completion_tokens": 117
+    },
+    {
+      "id": "tool_19",
+      "domain": "tool_calling",
+      "pass": true,
+      "detail": "tcs=0",
+      "latency_s": 7.061,
+      "prompt_tokens": 387,
+      "completion_tokens": 298
+    },
+    {
+      "id": "json_09",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'colors': ['red', 'green', 'blue']}",
+      "latency_s": 2.679,
+      "prompt_tokens": 89,
+      "completion_tokens": 66
+    },
+    {
+      "id": "json_07",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'book': {'title': '1984', 'year': 1949}, 'author': 'George Orwell'}",
+      "latency_s": 4.956,
+      "prompt_tokens": 118,
+      "completion_tokens": 132
+    },
+    {
+      "id": "json_10",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'pow10': 1024, 'pow12': 4096}",
+      "latency_s": 3.569,
+      "prompt_tokens": 77,
+      "completion_tokens": 97
+    },
+    {
+      "id": "json_14",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'status': 'ok', 'error': None}",
+      "latency_s": 2.193,
+      "prompt_tokens": 86,
+      "completion_tokens": 67
+    },
+    {
+      "id": "json_11",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'method': 'GET', 'idempotent': True}",
+      "latency_s": 3.39,
+      "prompt_tokens": 97,
+      "completion_tokens": 96
+    },
+    {
+      "id": "json_12",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'celsius': 100, 'fahrenheit': 212}",
+      "latency_s": 3.29,
+      "prompt_tokens": 83,
+      "completion_tokens": 91
+    },
+    {
+      "id": "json_16",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'planet': 'Mars', 'order_from_sun': 4}",
+      "latency_s": 3.33,
+      "prompt_tokens": 86,
+      "completion_tokens": 96
+    },
+    {
+      "id": "vis_lr_rb",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Left: red. Right: blue.'",
+      "latency_s": 2.026,
+      "prompt_tokens": 106,
+      "completion_tokens": 89
+    },
+    {
+      "id": "vis_tb_gy",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Top: green. Bottom: yellow.'",
+      "latency_s": 1.996,
+      "prompt_tokens": 107,
+      "completion_tokens": 88
+    },
+    {
+      "id": "json_18",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'iso_code': 'fr'}",
+      "latency_s": 3.036,
+      "prompt_tokens": 86,
+      "completion_tokens": 77
+    },
+    {
+      "id": "json_17",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'upper': 'HELLO WORLD', 'length': 11}",
+      "latency_s": 3.38,
+      "prompt_tokens": 75,
+      "completion_tokens": 87
+    },
+    {
+      "id": "json_13",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'items': [{'name': 'laptops', 'qty': 3}, {'name': 'monitors', 'qty': 5}]}",
+      "latency_s": 5.558,
+      "prompt_tokens": 127,
+      "completion_tokens": 144
+    },
+    {
+      "id": "vis_lr_bw",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Black'",
+      "latency_s": 1.378,
+      "prompt_tokens": 100,
+      "completion_tokens": 42
+    },
+    {
+      "id": "json_19",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'sum': 12, 'product': 60}",
+      "latency_s": 3.628,
+      "prompt_tokens": 77,
+      "completion_tokens": 82
+    },
+    {
+      "id": "json_15",
+      "domain": "json_schema",
+      "pass": true,
+      "detail": "json={'days_2024': 29, 'days_2025': 28}",
+      "latency_s": 5.871,
+      "prompt_tokens": 92,
+      "completion_tokens": 150
+    },
+    {
+      "id": "vis_quad_tl_red",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Bottom-right.'",
+      "latency_s": 2.028,
+      "prompt_tokens": 107,
+      "completion_tokens": 70
+    },
+    {
+      "id": "vis_count_3bars",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='3'",
+      "latency_s": 1.382,
+      "prompt_tokens": 105,
+      "completion_tokens": 55
+    },
+    {
+      "id": "vis_solid_green",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Green'",
+      "latency_s": 2.598,
+      "prompt_tokens": 85,
+      "completion_tokens": 97
+    },
+    {
+      "id": "vis_quad_tr_blue",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='The green corner is the **bottom-left**.'",
+      "latency_s": 2.193,
+      "prompt_tokens": 106,
+      "completion_tokens": 81
+    },
+    {
+      "id": "vis_chart_green_tallest",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Green'",
+      "latency_s": 0.958,
+      "prompt_tokens": 113,
+      "completion_tokens": 43
+    },
+    {
+      "id": "vis_count_4bars",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='4'",
+      "latency_s": 1.389,
+      "prompt_tokens": 105,
+      "completion_tokens": 58
+    },
+    {
+      "id": "vis_red_circle",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='The center contains a **red circle**.'",
+      "latency_s": 2.561,
+      "prompt_tokens": 106,
+      "completion_tokens": 104
+    },
+    {
+      "id": "vis_blue_square",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='The center of the image contains a **blue square**.'",
+      "latency_s": 2.41,
+      "prompt_tokens": 106,
+      "completion_tokens": 125
+    },
+    {
+      "id": "vis_chart_red_tallest",
+      "domain": "pixtral_vis",
+      "pass": true,
+      "detail": "got='Red'",
+      "latency_s": 0.995,
+      "prompt_tokens": 113,
+      "completion_tokens": 62
+    },
+    {
+      "id": "ctx_4k_15",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='COBALT-4821-DELTA' exp=COBALT-4821-DELTA",
+      "latency_s": 1.325,
+      "prompt_tokens": 5526,
+      "completion_tokens": 68
+    },
+    {
+      "id": "ctx_4k_50",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='AMBER-9304-PULSE' exp=AMBER-9304-PULSE",
+      "latency_s": 1.206,
+      "prompt_tokens": 5526,
+      "completion_tokens": 40
+    },
+    {
+      "id": "ctx_4k_85",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='QUARTZ-1178-NOVA' exp=QUARTZ-1178-NOVA",
+      "latency_s": 1.317,
+      "prompt_tokens": 5527,
+      "completion_tokens": 78
+    },
+    {
+      "id": "ctx_12k_15",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='TITAN-6642-VECTOR' exp=TITAN-6642-VECTOR",
+      "latency_s": 2.728,
+      "prompt_tokens": 16471,
+      "completion_tokens": 40
+    },
+    {
+      "id": "ctx_12k_50",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='ONYX-3519-MATRIX' exp=ONYX-3519-MATRIX",
+      "latency_s": 2.521,
+      "prompt_tokens": 16472,
+      "completion_tokens": 44
+    },
+    {
+      "id": "ctx_12k_85",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='BERYL-8027-PRISM' exp=BERYL-8027-PRISM",
+      "latency_s": 2.159,
+      "prompt_tokens": 16472,
+      "completion_tokens": 43
+    },
+    {
+      "id": "ctx_24k_15",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='ZIRCON-5290-ORBIT' exp=ZIRCON-5290-ORBIT",
+      "latency_s": 4.77,
+      "prompt_tokens": 32905,
+      "completion_tokens": 50
+    },
+    {
+      "id": "ctx_24k_50",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='JASPER-7741-SOLAR' exp=JASPER-7741-SOLAR",
+      "latency_s": 3.664,
+      "prompt_tokens": 32904,
+      "completion_tokens": 48
+    },
+    {
+      "id": "ctx_24k_85",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='TOPAZ-2468-QUASAR' exp=TOPAZ-2468-QUASAR",
+      "latency_s": 3.402,
+      "prompt_tokens": 32905,
+      "completion_tokens": 51
+    },
+    {
+      "id": "ctx_48k_15",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='GARNET-9913-COMET' exp=GARNET-9913-COMET",
+      "latency_s": 10.07,
+      "prompt_tokens": 65741,
+      "completion_tokens": 41
+    },
+    {
+      "id": "ctx_48k_50",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='OPAL-4052-NEBULA' exp=OPAL-4052-NEBULA",
+      "latency_s": 7.088,
+      "prompt_tokens": 65742,
+      "completion_tokens": 49
+    },
+    {
+      "id": "ctx_48k_85",
+      "domain": "long_context",
+      "pass": true,
+      "detail": "got='AGATE-6184-PULSAR' exp=AGATE-6184-PULSAR",
+      "latency_s": 5.813,
+      "prompt_tokens": 65742,
+      "completion_tokens": 48
+    }
+  ]
+}
