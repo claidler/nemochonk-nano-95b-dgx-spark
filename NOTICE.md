@@ -6,5 +6,6 @@ This repository packages scripts, host-tuning recipes, benchmark harnesses, and 
 - **Base Model:** [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) by Mistral AI.
 - **Abliterated Checkpoint:** [`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored) by OpenUncensored.
 - **Selective 4-bit MSE-Clipping & GSM8K-50 Inspiration:** [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark).
+- **MXFP4-S2 Packing, KL-Arbitrage, & Online Suffix Automaton (`suffix_automaton.h`):** [`andginja/spark.cu`](https://github.com/andginja/spark.cu), licensed under the MIT License.
 
 Our additions in `patches/` (NVFP4 draft-only `lm_head` and OpenAI/Moss `reasoning_effort` alias mapping) and operational scripts are released under the Apache License 2.0.

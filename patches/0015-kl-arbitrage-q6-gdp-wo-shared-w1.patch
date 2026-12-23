@@ -1,0 +1,54 @@
+From adc900329bbb83a43397cbfb87afee0910fc4f33 Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:24:04 +0000
+Subject: [PATCH 15/17] Patch 0015: KL-arbitrage Q6 protection for GDP wo and
+ top-4 shared_w1
+
+---
+ src/model/weights.cpp | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
+diff --git a/src/model/weights.cpp b/src/model/weights.cpp
+index a5bbbed..2a92b48 100644
+--- a/src/model/weights.cpp
++++ b/src/model/weights.cpp
+@@ -573,6 +573,10 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+     const bool use_sparse_w2       = env_on("CHONKENGINE_SPARSE_W2", true);
+     const bool use_w1_scale_s2     = env_on("CHONKENGINE_W1_SCALE_S2", true);
+     const bool use_w2_scale_s2     = env_on("CHONKENGINE_W2_SCALE_S2", true);
++    const int kl_arb = []() -> int {
++        const char* v = std::getenv("CHONKENGINE_KL_ARB");
++        return (v && *v) ? std::atoi(v) : 1;
++    }();
+     const bool use_q2_lm_head      = use_mxfp8_head && env_on("CHONKENGINE_Q2_LM_HEAD", true);
+     const bool use_q2_bf16_rescore = use_q2_lm_head && env_on("CHONKENGINE_Q2_LM_HEAD_BF16", true);
+     const bool use_q6_lm_head      = use_mxfp8_head && !use_q2_lm_head && env_on("CHONKENGINE_Q6_LM_HEAD", true);
+@@ -622,7 +626,10 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+                 L.gdp.A_log        = bd.alloc_f32(kGdpValueHeads / tp);
+                 L.gdp.dt_bias      = bd.alloc_f32(kGdpValueHeads / tp);
+                 L.gdp.o_norm       = bd.alloc_f32(kGdpOutDim / tp);
+-                L.gdp.wo           = bd.alloc_dense(kHidden, kGdpOutDim / tp, use_mxfp8_gdp, use_nvfp4_gdp);
++                // KL-Arbitrage (spark.cu): protect GDP wo in Q6 instead of NVFP4 (higher fidelity)
++                const bool gdp_wo_nvfp4 = use_nvfp4_gdp && !(kl_arb == 1 || kl_arb == 2);
++                const bool gdp_wo_q6    = use_q6_trunk || (kl_arb == 1 || kl_arb == 2);
++                L.gdp.wo           = bd.alloc_dense(kHidden, kGdpOutDim / tp, use_mxfp8_gdp, gdp_wo_nvfp4, gdp_wo_q6);
+             } else {
+                 L.dsa.qkv          = bd.alloc_dense(kDsaAttnOut / tp + 2 * kDsaKvDim, kHidden, use_mxfp8_scaled, false, use_q6_trunk);
+                 L.dsa.wo           = bd.alloc_dense(kHidden, kDsaAttnOut / tp, use_mxfp8_scaled, false, use_q6_trunk);
+@@ -650,7 +657,12 @@ ModelWeights ModelWeights::load(const SafetensorsModel& model, cudaStream_t stre
+                     L.moe.down_proj           = bd.alloc_bf16(kExpertLatent, kHidden, use_lbf12_bf16);
+                     L.moe.latent_norm         = bd.alloc_f32(kExpertLatent);
+                     L.moe.up_proj             = bd.alloc_bf16(kHidden, kExpertLatent / tp, use_lbf12_bf16);
+-                    L.moe.shared_w1           = bd.alloc_dense(kSharedInter / tp, kHidden, use_mxfp8_scaled, use_nvfp4_shared);
++                    // KL-Arbitrage (spark.cu): protect top-4 high-crest shared_w1 layers (L09,L45,L64,L66) in Q6
++                    const int sub          = L.spec.ffn_sublayer;
++                    const bool top4_sh_w1  = (sub == 9 || sub == 45 || sub == 64 || sub == 66);
++                    const bool sh_w1_nvfp4 = use_nvfp4_shared && !(kl_arb == 1 && top4_sh_w1);
++                    const bool sh_w1_q6    = use_q6_trunk || (kl_arb == 1 && top4_sh_w1);
++                    L.moe.shared_w1           = bd.alloc_dense(kSharedInter / tp, kHidden, use_mxfp8_scaled, sh_w1_nvfp4, sh_w1_q6);
+                     L.moe.shared_w2           = bd.alloc_dense(kHidden, kSharedInter / tp, use_mxfp8_scaled, use_nvfp4_shared);
+                     L.moe.experts             = be.alloc_experts(kExpertInter / tp, use_sparse_w2, use_w1_scale_s2, use_w2_scale_s2);
+                 }
+-- 
+2.43.0
+

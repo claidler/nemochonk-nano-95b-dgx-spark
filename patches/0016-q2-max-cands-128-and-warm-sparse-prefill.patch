@@ -1,0 +1,128 @@
+From 6da7f606e328bf759b40e24447036e5eb5cc508d Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 15:24:39 +0000
+Subject: [PATCH 16/17] Patch 0016: Q2 lm_head max_cands=128 (bit-exact) and
+ warm-suffix sparse MoE prefill (T<=32)
+
+---
+ src/kernels/linear/mxfp8_kernels.cu | 29 ++++++++++++++++++++---------
+ src/model/forward.cpp               | 17 +++++++++++++++++
+ 2 files changed, 37 insertions(+), 9 deletions(-)
+
+diff --git a/src/kernels/linear/mxfp8_kernels.cu b/src/kernels/linear/mxfp8_kernels.cu
+index aacea59..6b5191c 100644
+--- a/src/kernels/linear/mxfp8_kernels.cu
++++ b/src/kernels/linear/mxfp8_kernels.cu
+@@ -1039,7 +1039,7 @@ __global__ __launch_bounds__(RowWarps * 32) void nvfp4_gemv_kernel(
+         // Preload x into registers ONLY when Tokens <= 2 (16-32 regs, zero spill);
+         // for Tokens >= 4 stream 8-BF16 chunks per sub-group directly from L1!
+         uint4 x_small[(Tokens <= 2) ? Tokens : 1][4];
+-        if constexpr (Tokens <= 4) {
++        if constexpr (Tokens <= 2) {
+ #pragma unroll
+             for (int t = 0; t < Tokens; ++t) {
+                 if (FullTokens || t < live_tokens) {
+@@ -1702,7 +1702,8 @@ __global__ __launch_bounds__(RowWarps * 32) void q2_screen_gemv_kernel(
+ // adapts cutoff <= margin so count <= kQ2MaxCands (1024), and emits candidate row IDs.
+ __global__ __launch_bounds__(512) void q2_collect_cands_kernel(
+     float* __restrict__ logits, std::int32_t n, float margin, const HeadTiles* tiles,
+-    std::int32_t* __restrict__ cand_ids, std::int32_t* __restrict__ cand_cnt) {
++    std::int32_t* __restrict__ cand_ids, std::int32_t* __restrict__ cand_cnt,
++    std::int32_t max_cands) {
+     pdl_trigger();
+     pdl_wait();
+     const int tid = static_cast<int>(threadIdx.x);
+@@ -1778,7 +1779,7 @@ __global__ __launch_bounds__(512) void q2_collect_cands_kernel(
+         int acc = 0;
+         float cut = 0.5f;
+         for (int b = 0; b < max_bins; ++b) {
+-            if (acc + s_hist[b] <= kQ2MaxCands) {
++            if (acc + s_hist[b] <= max_cands) {
+                 acc += s_hist[b];
+                 cut = static_cast<float>(b + 1) * 0.5f;
+             } else {
+@@ -1799,7 +1800,7 @@ __global__ __launch_bounds__(512) void q2_collect_cands_kernel(
+         const float v = row_l[i];
+         if (isfinite(v) && v >= thresh) {
+             const int pos = atomicAdd(&s_cnt, 1);
+-            if (pos < kQ2MaxCands) {
++            if (pos < max_cands) {
+                 out_ids[pos] = i;
+             } else if (mask_tail) {
+                 row_l[i] = -1e30f;
+@@ -1924,12 +1925,17 @@ void linear_q2_screen_mxfp8_rescore(const __nv_bfloat16* x, std::int32_t tokens,
+     auto* cand_cnt = static_cast<std::int32_t*>(workspace);
+     auto* cand_ids = reinterpret_cast<std::int32_t*>(static_cast<std::uint8_t*>(workspace) + cnt_bytes);
+ 
+-    // Pass 2: Collect top <=1024 candidate rows within margin of row_max (hot in L2)
++    static const std::int32_t q2_max_cands = []() -> std::int32_t {
++        const char* v = std::getenv("CHONKENGINE_Q2_MAX_CANDS");
++        const int x = (v && *v) ? std::atoi(v) : 128;
++        return std::clamp<std::int32_t>(x, 16, kQ2MaxCands);
++    }();
++    // Pass 2: Collect top <=q2_max_cands candidate rows within margin of row_max (hot in L2)
+     CUDA_CHECK(pdl_launch(q2_collect_cands_kernel, dim3(tokens), dim3(512), 0, stream,
+-                          logits, q2.n, margin, tiles, cand_ids, cand_cnt));
++                          logits, q2.n, margin, tiles, cand_ids, cand_cnt, q2_max_cands));
+ 
+     // Pass 3: Exact OCP MXFP8 rescore on ONLY the collected candidates
+-    CUDA_CHECK(pdl_launch(mxfp8_rescore_cands_kernel, dim3(kQ2MaxCands / 8, tokens), dim3(256), 0,
++    CUDA_CHECK(pdl_launch(mxfp8_rescore_cands_kernel, dim3((q2_max_cands + 7) / 8, tokens), dim3(256), 0,
+                           stream, x, exact.codes, exact.scales, exact.n, exact.k, cand_ids,
+                           cand_cnt, logits));
+ }
+@@ -2010,9 +2016,14 @@ void linear_q2_screen_bf16_rescore(const __nv_bfloat16* x, std::int32_t tokens,
+ 
+     auto* cand_cnt = static_cast<std::int32_t*>(workspace);
+     auto* cand_ids = reinterpret_cast<std::int32_t*>(static_cast<std::uint8_t*>(workspace) + cnt_bytes);
++    static const std::int32_t q2_max_cands = []() -> std::int32_t {
++        const char* v = std::getenv("CHONKENGINE_Q2_MAX_CANDS");
++        const int x = (v && *v) ? std::atoi(v) : 128;
++        return std::clamp<std::int32_t>(x, 16, kQ2MaxCands);
++    }();
+     CUDA_CHECK(pdl_launch(q2_collect_cands_kernel, dim3(tokens), dim3(512), 0, stream,
+-                          logits, q2.n, margin, tiles, cand_ids, cand_cnt));
+-    CUDA_CHECK(pdl_launch(bf16_rescore_cands_kernel, dim3(kQ2MaxCands / 8, tokens), dim3(256), 0,
++                          logits, q2.n, margin, tiles, cand_ids, cand_cnt, q2_max_cands));
++    CUDA_CHECK(pdl_launch(bf16_rescore_cands_kernel, dim3((q2_max_cands + 7) / 8, tokens), dim3(256), 0,
+                           stream, x, exact.data, exact.n, exact.k, cand_ids, cand_cnt, logits));
+ }
+ 
+diff --git a/src/model/forward.cpp b/src/model/forward.cpp
+index fdb9814..f2358cc 100644
+--- a/src/model/forward.cpp
++++ b/src/model/forward.cpp
+@@ -303,6 +303,10 @@ void Forward::run_moe_routed_partial(const MoeWeights& w, const __nv_bfloat16* s
+         int x = (v && *v) ? std::atoi(v) : k::kMoeDecodeMaxTokens;
+         return std::clamp<std::int32_t>(x, 1, k::kMoeDecodeMaxTokens);
+     }();
++    static const std::int32_t sparse_prefill_max_t = []() -> std::int32_t {
++        const char* v = std::getenv("CHONKENGINE_MOE_PREFILL_SPARSE_MAX_T");
++        return (v && *v) ? std::atoi(v) : 32;
++    }();
+     const bool use_decode = (pass != Pass::Prefill) && (T <= moe_dec_max);
+     if (use_decode) {
+         k::moe_route(ws.router, w.router_biases.data, T, ws.moe_decode.idx, ws.moe_decode.wts, s);
+@@ -311,6 +315,19 @@ void Forward::run_moe_routed_partial(const MoeWeights& w, const __nv_bfloat16* s
+                          &ws.moe_decode);
+         k::moe_down_combine_decode(ws.moe_decode.act, T, ws.moe_decode.idx, ws.moe_decode.wts,
+                                    w.experts, lat_partial_dst, s, &ws.moe_decode);
++    } else if (pass == Pass::Prefill && sparse_prefill_max_t > 0 && T <= sparse_prefill_max_t) {
++        for (std::int32_t off = 0; off < T; off += moe_dec_max) {
++            const std::int32_t chunk = std::min<std::int32_t>(moe_dec_max, T - off);
++            k::moe_route(ws.router + static_cast<std::int64_t>(off) * kExperts,
++                         w.router_biases.data, chunk, ws.moe_decode.idx, ws.moe_decode.wts, s);
++            if (chunk >= 2) k::moe_group_decode(ws.moe_decode.idx, chunk, ws.moe_decode, s);
++            k::moe_up_decode(ws.h_lat + static_cast<std::int64_t>(off) * kExpertLatent, chunk,
++                             ws.moe_decode.idx, w.experts, ws.moe_decode.act, s, &ws.moe_decode);
++            k::moe_down_combine_decode(ws.moe_decode.act, chunk, ws.moe_decode.idx,
++                                       ws.moe_decode.wts, w.experts,
++                                       lat_partial_dst + static_cast<std::int64_t>(off) * kExpertLatent,
++                                       s, &ws.moe_decode);
++        }
+     } else {
+         k::moe_prefill(ws.h_lat, ws.router, w.router_biases.data, T, w.experts, lat_partial_dst,
+                        ws.moe_prefill, s);
+-- 
+2.43.0
+
