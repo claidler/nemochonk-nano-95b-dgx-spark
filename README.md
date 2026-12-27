@@ -15,7 +15,7 @@
 
 Turn two desktop **NVIDIA DGX Sparks** (GB10 `sm_121a`, 121 GiB UMA each, dual-rail 200GbE ConnectX-7 RoCEv2) into a turnkey, OpenAI-compatible serving appliance for **Mistral 5 Nano** (`NemoChonk-Nano-95B-A7B`, 95B total / 7B active MoE) — running with **`reasoning_effort=max` by default**, full **1,048,576-token context**, and **Pixtral 30L vision**.
 
-Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (`e51828e9`) and **20 surgical, A/B-verified CUDA and engine patches**, this recipe more than **doubles** single-user decode and prefill speeds over baseline serving while matching or **outscoring** the exact MXFP8 baseline on our 174-task, 7-domain quality suite.
+Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (`e51828e9`) and **21 surgical, A/B-verified CUDA and engine patches**, this recipe more than **doubles** single-user decode and prefill speeds over baseline serving while matching or **outscoring** the exact MXFP8 baseline on our 174-task, 7-domain quality suite.
 
 ### Headline Results at a Glance
 
@@ -42,7 +42,7 @@ Running a 95B reasoning model locally usually forces a painful tradeoff: accept 
 - **Drop-in OpenAI compatibility from minute one:** Serves `mistral-5-nano` over `/v1/chat/completions` with streaming, CORS, optional `--api-key`, radix prefix caching, `tool_choice: "none"` fixed, and automatic OpenAI/Moss `reasoning_effort` mapping (`max` default; `xhigh → max`, `medium → high`, `none/off/minimal → low`).
 - **Two checkpoints, one script:** Ships configured for [`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored) (63.3 GB) and switches to official [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) with a single environment variable.
 - **Battle-tested DGX Spark ops included:** Automates MTU 9000 jumbo frames, CPU `performance` governors, persistent `vm.compaction_proactiveness=0` (eliminating ~10% UMA stall drops), live RoCEv2 IPv4 GID probing across reboots, and rootless page-cache eviction before launch.
-- **37 dead ends already tested and rejected:** Weeks of A/B experiments — including fast-math traps, lossy latent quantization, speculative rollout depths `k=4..7`, fused MoE/GDP traps, and competing checkpoints — are documented below so your team skips straight to the verified optimum.
+- **41 dead ends already tested and rejected:** Weeks of A/B experiments — including fast-math traps, lossy latent quantization, speculative rollout depths `k=4..7`, fused MoE/GDP traps, `L2::256B`/`BQ=4` prefill traps, and competing checkpoints — are documented below so your team skips straight to the verified optimum.
 
 ---
 
@@ -145,7 +145,7 @@ python3 ./ab_bench.py http://127.0.0.1:8000 my_run mistral-5-nano
 
 Measured live over HTTP streaming (`reasoning_effort=max`) on 2× NVIDIA DGX Spark (`kernel 7.0.0-1027`, `driver 580.196.07`, CUDA 13.0, dual-rail 200GbE RoCEv2 MTU 9000, Cortex-X925 big-core pinning `5-9,15-19`, full 1M context + Pixtral 30L vision).
 
-### Workload Breakdown (Current Default — 20-Patch Stack)
+### Workload Breakdown (Current Default — 21-Patch Stack)
 
 | Workload | Speed | Notes |
 |---|---|---|
@@ -198,7 +198,7 @@ Measured live over HTTP streaming (`reasoning_effort=max`) on 2× NVIDIA DGX Spa
 
 Speed only matters if outputs stay trustworthy in production. Every promoted optimization passed strict multi-benchmark verification with **zero regression** — and our exact-`BF16` vocabulary rescoring + KL-Arbitrage `Q6` protection actually pushed accuracy **above** stock MXFP8:
 
-| Evaluation Gate | Exact MXFP8 Trunk (`Lossless Mode`) | **Current Default (20-Patch Recipe)** |
+| Evaluation Gate | Exact MXFP8 Trunk (`Lossless Mode`) | **Current Default (21-Patch Recipe)** |
 |---|---:|---:|
 | **GPU Superkernel Unit Suite** (`./build/tests/test_superkernels`) | `24/24 PASS` | **`26/26 PASS`** (`q2_mma_diff = 1.9e-6`, `kernel_vs_deq = 6.7e-8`, `0.0f` `MXFP4-S2`/`Batch=6` & `LBF12` parity) |
 | **End-to-End API Suite** (`scripts/e2e_verify.py`) | `9/9 PASS` | **`9/9 PASS`** (streaming, reasoning, tools, JSON schema, Pixtral vision, sparse DSA needle, radix prefix cache, `B=4`, `tool_choice: none`) |
@@ -320,11 +320,15 @@ Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/total
       - **6-wide software-pipelined sparse `W2` column loads (`CHONKENGINE_SPARSE_W2_BATCH=6`)**: issues up to 6 independent `__ldg` (`ld_nc_u32`) non-zero `W2` column fetches back-to-back before unpacking/accumulating inside `moe_down_decode_sparse_*_s2`, saturating LPDDR5X memory-level parallelism with **`0.0f` bit-exact** accumulation order (`test_moe_w2_col_s2` PASS). Drives **`+4.1%` on `B=1` stoch (`156.98 → 163.44`)** and **`+4.1%` on `B=1` greedy (`181.01 → 188.36`)** solo!
       - **High-priority main compute stream (`CHONKENGINE_MAIN_STREAM_PRIO=1`)**: gives `stream_` (latency-critical GDP/DSA + RoCEv2 AllReduce) `greatest_priority` while `aux_stream_` (overlapped MoE) stays at default `0`, preventing main-stream collectives from queueing behind MoE waves (`+6.9 tok/s` on `B=4` and `+7.7 tok/s` on `B=8`, `0.0f` bit-exact).
     - Combined same-binary A/B win: **`+4.4%` `B=1` stoch (`157.0 → 164.0`, up to `167.2` final)**, **`+4.6%` `B=1` greedy (`181.0 → 189.4`, up to `190.2` final)**, **`+10.8%` `B=4` (`258.7 → 288.8`)**, **`+6.5%` `B=8` (`364.9 → 388.7`)**, **`+10.1%` `B=16` (`473.0 → 520.8`)**, and **`+10.6%` `B=32` (`683.2 → 755.3 tok/s`)**, with **30/30** deterministic `python_code` pass/fail parity (**29/30** exact token count, `-5.1%` wall time) and **9/9 E2E**.
+21. **[`patches/0021-extra-batch-buckets.patch`](patches/0021-extra-batch-buckets.patch)**:
+    - **100% bit-exact (`0.0f` / `0-KL`) intermediate CUDA-graph batch buckets `{3, 6, 12, 24}` (`CHONKENGINE_EXTRA_B_BUCKETS=1`) + `CHONKENGINE_AUTO_NOMTP_MIN_B=17`** in [`start.sh`](start.sh).
+    - Cuts worst-case batch-padding waste across `B=1..32` in half (`50% → ≤25%`) and speeds up multi-user drain tails (`32 → 24 → 16 → 12 → 8 → 6 → 4 → 3 → 2 → 1`), delivering **`+7.1%` at `B=3` (`214.6 → 230.1 tok/s`)**, **`+7.7–9.0%` at `B=6` (`293.6 → 320.0`)**, **`+10.2–16.5%` at `B=12` (`386.6–394.4 → 434.6–450.2`)**, and **`+13.2%` at `B=24` (`527.4 → 597.3`)** in same-binary A/B.
+    - Raising `CHONKENGINE_AUTO_NOMTP_MIN_B` from `16 → 17` keeps `k=1` MTP active at `B=16` (`B*T = 32`, still inside `kMoeDecodeMaxTokens=32` with Patch 0020's `SPARSE_W2_BATCH=6`), lifting **`B=16` stochastic `+1.6%` (`505.1 → 513.8 tok/s`)** and **`B=16` greedy `+8.6%` (`506.2 → 549.8 tok/s`)** with **9/9 E2E** and identical greedy step trajectories (`357`/`270`).
 
 </details>
 
 <details>
-<summary><b>37 Experiments Tested & Rejected (Do Not Repeat)</b></summary>
+<summary><b>41 Experiments Tested & Rejected (Do Not Repeat)</b></summary>
 
 Every rejected experiment below was measured on the live dual-Spark stack and dropped for regressing throughput, acceptance rate, or the 174-task quality gate:
 
@@ -367,6 +371,10 @@ Every rejected experiment below was measured on the live dual-Spark stack and dr
 | Fusing `gdp_gating` into 1-warp `gdp_decode` / `gdp_record` CTA (`CHONKENGINE_GDP_FUSE_GATES=1`, `sojufx` `gdp_fused_decode`) | Bit-exact (`0.0f`), **but** extra register/expf pressure inside the 1-warp recurrence CTA slowed live decode `-0.6%` to `-2.0%` vs PDL-hidden separate `gdp_gating` (`157.0 → 156.1`, `B=4: 258.7 → 253.6`) | **Rejected** (keep PDL-overlapped `gdp_gating`) |
 | `CHONKENGINE_SPARSE_W2_BATCH=8` (8-wide sparse `W2` column load batching) | Crossed GB10 register-spill threshold vs `BATCH=6`, dropping `B=1` stoch `164.0 → 160.0` (`-2.4%`), `B=4` `286.7 → 273.2` (`-4.7%`), and `B=8` `388.7 → 368.2` (`-5.3%`) | **Rejected** (keep `BATCH=6` in Patch 0020) |
 | `CHONKENGINE_Q2_LM_HEAD_MAX_T=32` (4 MMA screen passes at `T=17..32`) | 4× `Q2 MMA` passes (`~2.6 ms`) slower than native MXFP8 Tensor Core GEMM (`~1.7 ms`), slightly dipping `B=4` (`286.7 → 280.3`) and `B=8` (`388.7 → 385.1`) vs `MAX_T=16` | **Rejected** (keep `MAX_T=16` in Patch 0020) |
+| `CHONKENGINE_MTP_DRAFT_TEMP_SCALE=1.25` (`0.80×` draft temp, `MiaAI-Lab` #10) vs `1.50` (`0.667×`) | Regressed `stoch_3_avg` `165.32 → 162.88` (`-1.5%`), `stoch_4_avg` `168.88 → 162.85` (`-3.6%`), and `stoch_acc_len` `1.958 → 1.855` (`-5.3%`) alongside `draft min_p=0.05` | **Rejected** (keep `1.50` from Patch 0013) |
+| `CHONKENGINE_AUTO_BATCH_CAP=2` (`B=4..16` `k=2`) & `CHONKENGINE_AUTO_NOMTP_MIN_B=33` (`B=24..32` `k=1`) | `cap=2` regressed `B=4` (`280.3 → 258.4`, `-7.8%`), `B=8` (`380.3 → 349.5`, `-8.1%`), `B=16` (`504.3 → 413.2`, `-18.1%`); `nomtp=33` regressed `B=24` (`526.9 → 484.5`, `-8.0%`) and `B=32` (`689.4 → 606.0`, `-12.1%`) by exceeding `kMoeDecodeMaxTokens=32` | **Rejected** (keep `cap=1` and promote `nomtp=17` in Patch 0021) |
+| `cp.async.cg.shared.global.L2::256B` fetch-size hints (`mxfp8_kernels.cu`, `moe_prefill.cu`, `gdp.cu`, `memory.cuh`; `MiaAI-Lab` style) | Passed 26/26 GPU superkernel tests, but flat on `16K–64K` prefill (`6650 / 6712 / 6446` vs `6669 / 6703 / 6446`) and slightly slower on `4K` prefill (`5630` vs `5789`, `-2.8%`), bit-exact greedy (`188.9` vs `190.1`, `-0.7%`), and `B=32` (`683.4` vs `689.4`, `-0.9%`) | **Rejected** (keep plain `cp.async.cg`) |
+| `BQ=4` dense causal Flash-MQA prefill (`Shared<4>` = `40 KiB`, `__launch_bounds__(128, 2)` in `dsa_attention.cu`; `MiaAI-Lab` `NC_DSA_DENSE_BQ4` style) | Passed all FP64 oracle tests, `+0.2%` on pure dense `2K` (`4928` vs `4918`, `-1.3 ms`), **but** regressed `4K–64K` prefill `-0.3%` to `-0.8%` (`4K: 5682 → 5635`, `16K: 6653 → 6618`, `32K: 6706 → 6687`, `64K: 6456 → 6431`) because `40 KiB` SMEM reduced sparse-row occupancy (`3 → 2` CTAs/SM) | **Rejected** (keep `32 KiB` `3 CTAs/SM` `dsa_attention_prefill_kernel`) |
 
 </details>
 
