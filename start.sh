@@ -139,6 +139,7 @@ ENV_ARGS=(
   "CHONKENGINE_GDP_FUSED_CONV=${CHONKENGINE_GDP_FUSED_CONV:-1}"
   "CHONKENGINE_MOE_PREFILL_K128=${CHONKENGINE_MOE_PREFILL_K128:-1}"
   "CHONKENGINE_DSA_FAST=${CHONKENGINE_DSA_FAST:-1}"
+  "CHONKENGINE_DSA_U8=${CHONKENGINE_DSA_U8:-1}"
   "CHONKENGINE_SPARSE_W2_MAX_CNT=$SPARSE_W2_MAX_CNT"
   "CHONKENGINE_SPARSE_W2_BATCH=$SPARSE_W2_BATCH"
   "CHONKENGINE_Q6_LM_HEAD=$Q6_LM_HEAD"
@@ -192,13 +193,15 @@ RANK1_ARGS=(
 
 TASKSET_PREFIX=()
 [ -n "$CPUSET" ] && TASKSET_PREFIX=(taskset -c "$CPUSET")
+CHOOM_PREFIX=()
+command -v choom >/dev/null 2>&1 && CHOOM_PREFIX=(choom -n 900 --)
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT/b$SPARSE_W2_BATCH, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, q2=$Q2_LM_HEAD/bf16:$Q2_LM_HEAD_BF16/mma:$Q2_MMA/t$Q2_LM_HEAD_MAX_T, prio=$MAIN_STREAM_PRIO, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/$DYN_POLICY/g:$DYN_GREEDY, gid=$HEAD_GID/$WORKER_GID, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
-nohup "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT/b$SPARSE_W2_BATCH, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, q2=$Q2_LM_HEAD/bf16:$Q2_LM_HEAD_BF16/mma:$Q2_MMA/t$Q2_LM_HEAD_MAX_T, dsa_u8=${CHONKENGINE_DSA_U8:-1}, prio=$MAIN_STREAM_PRIO, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/$DYN_POLICY/g:$DYN_GREEDY, gid=$HEAD_GID/$WORKER_GID, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
+nohup "${CHOOM_PREFIX[@]}" "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
 echo $! > "$LOG_DIR/rank0.pid"
 
 echo "Starting rank 1 on $WORKER_HOST..."
-printf -v Q_CMD '%q ' "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK1_ARGS[@]}"
+printf -v Q_CMD '%q ' "${CHOOM_PREFIX[@]}" "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK1_ARGS[@]}"
 ssh -n -o BatchMode=yes "$WORKER_HOST" "mkdir -p '$LOG_DIR' && (nohup $Q_CMD >'$LOG_DIR/rank1.log' 2>&1 </dev/null & echo \$! > '$LOG_DIR/rank1.pid') >/dev/null 2>&1"
 
 echo "Waiting for http://127.0.0.1:$PORT/health ..."

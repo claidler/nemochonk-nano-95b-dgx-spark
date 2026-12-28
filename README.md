@@ -5,7 +5,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Hardware](https://img.shields.io/badge/Hardware-2x_NVIDIA_DGX_Spark_%28GB10%29-76B900.svg)](#prerequisites)
 [![Decode Speed](https://img.shields.io/badge/Decode-167_tok%2Fs_Stoch_%7C_190_Greedy_%7C_428_Edits-FF6F00.svg)](#performance-at-a-glance)
-[![Prefill](https://img.shields.io/badge/Prefill-up_to_6.72K_tok%2Fs-009688.svg)](#performance-at-a-glance)
+[![Prefill](https://img.shields.io/badge/Prefill-up_to_6.91K_tok%2Fs-009688.svg)](#performance-at-a-glance)
 [![Context & Vision](https://img.shields.io/badge/Context-1M_Tokens_%2B_Pixtral_30L_Vision-673AB7.svg)](#built-for-real-world-workloads)
 [![Verified Accuracy](https://img.shields.io/badge/7--Domain_Eval-156--160%2F174_%2890--92%25%29-2E7D32.svg)](#verified-quality--reliability)
 
@@ -15,7 +15,7 @@
 
 Turn two desktop **NVIDIA DGX Sparks** (GB10 `sm_121a`, 121 GiB UMA each, dual-rail 200GbE ConnectX-7 RoCEv2) into a turnkey, OpenAI-compatible serving appliance for **Mistral 5 Nano** (`NemoChonk-Nano-95B-A7B`, 95B total / 7B active MoE) — running with **`reasoning_effort=max` by default**, full **1,048,576-token context**, and **Pixtral 30L vision**.
 
-Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (`e51828e9`) and **21 surgical, A/B-verified CUDA and engine patches**, this recipe more than **doubles** single-user decode and prefill speeds over baseline serving while matching or **outscoring** the exact MXFP8 baseline on our 174-task, 7-domain quality suite.
+Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (`e51828e9`) and **22 surgical, A/B-verified CUDA and engine patches**, this recipe more than **doubles** single-user decode and prefill speeds over baseline serving while matching or **outscoring** the exact MXFP8 baseline on our 174-task, 7-domain quality suite.
 
 ### Headline Results at a Glance
 
@@ -25,7 +25,7 @@ Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/
 | **Deterministic / Greedy (`B=1`, `temp=0.0`)** | **`189.7 – 190.2 tok/s`** | **`+91.0%`** *(99.6)* | **`+123.1%`** *(85.2)* |
 | **Code & JSON Edit / Refactor Bursts (`SAM k=15`)** | **`314.8 – 428.0 tok/s`** | *up to `428.0 tok/s`* | — |
 | **Team Concurrency (`B=4` / `B=8` / `B=16` / `B=32`)** | **`288.8` / `381.3` / `520.8` / `755.3 tok/s`** | **`+56.6%` (`B=4`) · `+96.3%` (`B=8`)** | **`+227.7%` (`B=4`)** |
-| **Cold Prompt Prefill (`3.9K` → `35K` → `69K` tok)** | **`5,952` → `6,724` → `6,481 tok/s`** | **`+116.5%`** *(2,749 @ 3.9K)* | **`+139.3%`** *(2,487 @ 3.9K)* |
+| **Cold Prompt Prefill (`35K` → `69K` → `138K` → `277K` tok)** | **`6,909` → `6,824` → `6,557` → `6,060 tok/s`** *(553K: `4,964`)* | **`+116.5%` @ 4K · `+57.1%` @ 256K** *(3,857)* | **`+139.3%` @ 4K** *(2,487)* |
 | **174-Task 7-Domain Eval (`--effort max`)** | **`156 – 160 / 174 (89.7–92.0%)`** | **Matches / `+2.3 pp` vs. MXFP8** *(30/30 det parity)* | `100%` STEM · Tools · JSON · LC · Vision |
 
 > [!NOTE]
@@ -38,11 +38,11 @@ Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/
 Running a 95B reasoning model locally usually forces a painful tradeoff: accept sluggish 40–85 tok/s generation, slash context and drop vision, or apply aggressive quantization that quietly breaks tool calls, JSON schemas, and code accuracy. **This recipe eliminates that tradeoff.**
 
 - **Cloud-API feel on fixed, private hardware:** Sub-70 ms short TTFT, `159–213 tok/s` deep reasoning, and `315–428 tok/s` on code/JSON edits — all behind your firewall with zero per-token billing and zero third-party data exposure.
-- **Zero-compromise quality — proven, not claimed:** Every single patch passed **26/26 GPU superkernel unit tests**, **9/9 end-to-end API checks**, **49/50 GSM8K**, and a **174-task 7-domain `--effort max` eval** (`156–160/174`, `89.7–92.0%`, with Patch 0020 verified **30/30 pass/fail** and **29/30 bit-exact token count** against Patch 0019). Need a pure 100% lossless trunk for regulated workloads? Toggle it with two environment variables.
+- **Zero-compromise quality — proven, not claimed:** Every single patch passed **27/27 GPU superkernel unit tests**, **9/9 end-to-end API checks**, **49/50 GSM8K**, and a **174-task 7-domain `--effort max` eval** (`156–160/174`, `89.7–92.0%`, `12/12` long-context + `19/19` needles up to `553K` tokens). Need a pure 100% lossless trunk for regulated workloads? Toggle it with two environment variables.
 - **Drop-in OpenAI compatibility from minute one:** Serves `mistral-5-nano` over `/v1/chat/completions` with streaming, CORS, optional `--api-key`, radix prefix caching, `tool_choice: "none"` fixed, and automatic OpenAI/Moss `reasoning_effort` mapping (`max` default; `xhigh → max`, `medium → high`, `none/off/minimal → low`).
 - **Two checkpoints, one script:** Ships configured for [`OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored`](https://huggingface.co/OpenUncensored/NemoChonk-Nano-95B-A7B-Uncensored) (63.3 GB) and switches to official [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview) with a single environment variable.
 - **Battle-tested DGX Spark ops included:** Automates MTU 9000 jumbo frames, CPU `performance` governors, persistent `vm.compaction_proactiveness=0` (eliminating ~10% UMA stall drops), live RoCEv2 IPv4 GID probing across reboots, and rootless page-cache eviction before launch.
-- **41 dead ends already tested and rejected:** Weeks of A/B experiments — including fast-math traps, lossy latent quantization, speculative rollout depths `k=4..7`, fused MoE/GDP traps, `L2::256B`/`BQ=4` prefill traps, and competing checkpoints — are documented below so your team skips straight to the verified optimum.
+- **42 dead ends already tested and rejected:** Weeks of A/B experiments — including fast-math traps, lossy latent quantization, `INT4-asym-g32` vs NVFP4, speculative rollout depths `k=4..7`, fused MoE/GDP traps, `L2::256B`/`BQ=4` prefill traps, and competing checkpoints — are documented below so your team skips straight to the verified optimum.
 
 ---
 
@@ -53,7 +53,7 @@ Running a 95B reasoning model locally usually forces a painful tradeoff: accept 
 | **Private AI Coding & Refactoring Agents** | **`149–169 tok/s`** cold code · **`315–428 tok/s`** edits/diffs | Lossless `O(1)` Online Suffix Automaton (`k=15` bursts) accelerates file edits, diffs, and JSON/C++ refactoring by **+30%**, backed by **`100%` (20/20) Tool Calling** and **`100%` (20/20) JSON Schema** accuracy. |
 | **Multi-User Engineering & Team Server** | **`72.2 tok/s/user`** @ `B=4` · **`47.6`** @ `B=8` · **`32.6`** @ `B=16` · **`23.6`** @ `B=32` | Eliminates the stock `T > 8` MoE & RDMA concurrency cliff (`T <= 32` grouped decode + pipelined WideRes AllReduce + `m16n8k16` Tensor Core Q2 head up to `T=16`), comfortably serving an entire engineering pod on two compact Sparks (`755+ tok/s` aggregate). |
 | **Deep Reasoning & Quantitative Analysis** | **`196–213 tok/s`** (`reasoning_effort=max`) | Multi-thousand-token `[THINK]` chains finish in seconds instead of minutes, scoring **`46–47/50 (92–94%)` Math CoT**, **`30/30 (100%)` STEM & Logic**, and **`49/50 (98.0%)` GSM8K**. |
-| **Long-Context & Multimodal Review** | **`5.8K–6.72K tok/s`** prefill · **1,048,576-token** context | Full **1M context** (58,448 KV pages, 2,026 GDP checkpoints, `~26.2 GiB` free OS headroom) + **Pixtral 30L vision** (`12/12` long-context needle & `12/12` vision accuracy); `69K` tokens ingest in `10.68 s`. |
+| **Long-Context & Multimodal Review** | **`5.8K–6.91K tok/s`** prefill · **1,048,576-token** context | Full **1M context** (58,448 KV pages, 2,026 GDP checkpoints, `~26.2 GiB` free OS headroom) + **Pixtral 30L vision** (`12/12` long-context needle & `12/12` vision accuracy); `69K` ingests in `10.15 s`, `138K` in `21.11 s`, `277K` in `45.67 s`, `553K` in `111.5 s` (`needle=True` on all). |
 
 ---
 
@@ -155,7 +155,7 @@ Measured live over HTTP streaming (`reasoning_effort=max`) on 2× NVIDIA DGX Spa
 | **Prose (`max`)** | **`133.5 – 134.0 tok/s`** stoch | `~69 ms` short TTFT |
 | **Copy / Edit / Refactor (`SAM k=15`)** | **`314.8 – 338.5 tok/s`** (`bench_sam_warm_exact`) · up to **`428.0 tok/s`** | `copy`: **`338.5 tok/s`** (`7.32 tok/step`) · `json`: **`314.8 tok/s`** (`6.25 tok/step`) |
 | **Concurrent Users (`B=4 / 8 / 16 / 32`)** | **`288.8` / `381.3` / `520.8` / `755.3 tok/s`** | **`72.2`** / **`47.6`** / **`32.6`** / **`23.6 tok/s/user`** |
-| **Cold Prefill Sweep (`needle=True` on all)** | **`5,952` @ 3.9K** · **`6,686` @ 17.4K** · **`6,724` @ 34.7K** · **`6,481` @ 69.2K** | `0.66 s` @ 3.9K · `2.60 s` @ 17.4K · `5.15 s` @ 34.7K · `10.68 s` @ 69.2K |
+| **Cold Prefill Sweep (`needle=True` on all)** | **`5,770` @ 4.4K** · **`6,755` @ 17.4K** · **`6,909` @ 34.7K** · **`6,824` @ 69.2K** · **`6,557` @ 138K** · **`6,060` @ 277K** · **`4,964` @ 553K** | `0.76 s` @ 4.4K · `2.57 s` @ 17.4K · `5.02 s` @ 34.7K · `10.15 s` @ 69.2K · `21.11 s` @ 138K · `45.67 s` @ 277K · `111.51 s` @ 553K |
 
 ### Progression: Baseline vs. Stock vs. This Recipe
 
@@ -324,11 +324,15 @@ Built on top of [`totally-tim/chonkengine-dual-sparks`](https://github.com/total
     - **100% bit-exact (`0.0f` / `0-KL`) intermediate CUDA-graph batch buckets `{3, 6, 12, 24}` (`CHONKENGINE_EXTRA_B_BUCKETS=1`) + `CHONKENGINE_AUTO_NOMTP_MIN_B=17`** in [`start.sh`](start.sh).
     - Cuts worst-case batch-padding waste across `B=1..32` in half (`50% → ≤25%`) and speeds up multi-user drain tails (`32 → 24 → 16 → 12 → 8 → 6 → 4 → 3 → 2 → 1`), delivering **`+7.1%` at `B=3` (`214.6 → 230.1 tok/s`)**, **`+7.7–9.0%` at `B=6` (`293.6 → 320.0`)**, **`+10.2–16.5%` at `B=12` (`386.6–394.4 → 434.6–450.2`)**, and **`+13.2%` at `B=24` (`527.4 → 597.3`)** in same-binary A/B.
     - Raising `CHONKENGINE_AUTO_NOMTP_MIN_B` from `16 → 17` keeps `k=1` MTP active at `B=16` (`B*T = 32`, still inside `kMoeDecodeMaxTokens=32` with Patch 0020's `SPARSE_W2_BATCH=6`), lifting **`B=16` stochastic `+1.6%` (`505.1 → 513.8 tok/s`)** and **`B=16` greedy `+8.6%` (`506.2 → 549.8 tok/s`)** with **9/9 E2E** and identical greedy step trajectories (`357`/`270`).
+22. **[`patches/0022-u8-rank-l2-dsa-indexer.patch`](patches/0022-u8-rank-l2-dsa-indexer.patch)**:
+    - **`u8`-rank L2-resident FP8 TC DSA Indexer + 16-copy SMEM histogram Top-2048** (`CHONKENGINE_DSA_U8=1`, `0 B` extra VRAM, adapted from MIT-licensed [`andginja/spark.cu`](https://github.com/andginja/spark.cu) v10.7; set `CHONKENGINE_DSA_U8=0` to revert to exact FP32 radix top-k).
+    - Normalizes indexer head weights per query (`w_max`, strictly order-preserving) and maps FP32 scores into 256 strictly monotone log-scale `uint8_t` bins (`9.36 bins/octave` across 22 positive octaves), fitting **4× more query rows** in GB10's 20 MiB L2 score slab (`640` @ 32K, `320` @ 64K, `160` @ 128K) and cutting K-cache passes and score bandwidth by **4×**. Selects strictly ascending top-2048 indices via 16 bank-conflict-free (`16×257`) half-warp SMEM histograms + vectorized `uint4` scan + packed `(gt, eq)` block prefix sum (`0` sorting, `0` per-element atomics).
+    - Cuts isolated DSA `score_topk` latency **`3.0×–3.6×`** across `35K–81K` (`35K: 3.16 → 1.05 ms`, `49K: 5.01 → 1.48 ms`, `65K: 7.24 → 2.11 ms`, `81K: 9.63 → 2.66 ms`). In clean same-binary live A/B (`0` vs `1`), lifts cold prefill across every long-context size — **`+2.8%` @ 32K (`6,720 → 6,909 tok/s`, new peak)**, **`+5.8%` @ 64K (`6,448 → 6,824 tok/s`, `-0.59 s`)**, **`+17.8%` @ 128K (`5,569 → 6,557 tok/s`, `-3.75 s`)**, and **`+57.1%` @ 256K (`3,857 → 6,060 tok/s`, `-26.09 s`)**, plus **`4,964 tok/s` @ 553K** — with **`12/12` `long_context`**, **`19/19` needles (`4K–553K`)**, **`9/9` E2E**, **`27/27` GPU superkernel tests** (`99.09–99.72%` top-2048 recall, `100%` planted needles), and bit-identical short-context decode (`steps = 456/253/502/367` & `357/270`). Also pairs `start.sh` with `choom -n 900` (from [`tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark`](https://github.com/tonyd2wild/Mistral5-NemoChonk-Nano-DGX-Spark)) so the Linux OOM killer targets the serving binary first instead of wedging a DGX Spark under UMA pressure.
 
 </details>
 
 <details>
-<summary><b>41 Experiments Tested & Rejected (Do Not Repeat)</b></summary>
+<summary><b>42 Experiments Tested & Rejected (Do Not Repeat)</b></summary>
 
 Every rejected experiment below was measured on the live dual-Spark stack and dropped for regressing throughput, acceptance rate, or the 174-task quality gate:
 
@@ -375,6 +379,7 @@ Every rejected experiment below was measured on the live dual-Spark stack and dr
 | `CHONKENGINE_AUTO_BATCH_CAP=2` (`B=4..16` `k=2`) & `CHONKENGINE_AUTO_NOMTP_MIN_B=33` (`B=24..32` `k=1`) | `cap=2` regressed `B=4` (`280.3 → 258.4`, `-7.8%`), `B=8` (`380.3 → 349.5`, `-8.1%`), `B=16` (`504.3 → 413.2`, `-18.1%`); `nomtp=33` regressed `B=24` (`526.9 → 484.5`, `-8.0%`) and `B=32` (`689.4 → 606.0`, `-12.1%`) by exceeding `kMoeDecodeMaxTokens=32` | **Rejected** (keep `cap=1` and promote `nomtp=17` in Patch 0021) |
 | `cp.async.cg.shared.global.L2::256B` fetch-size hints (`mxfp8_kernels.cu`, `moe_prefill.cu`, `gdp.cu`, `memory.cuh`; `MiaAI-Lab` style) | Passed 26/26 GPU superkernel tests, but flat on `16K–64K` prefill (`6650 / 6712 / 6446` vs `6669 / 6703 / 6446`) and slightly slower on `4K` prefill (`5630` vs `5789`, `-2.8%`), bit-exact greedy (`188.9` vs `190.1`, `-0.7%`), and `B=32` (`683.4` vs `689.4`, `-0.9%`) | **Rejected** (keep plain `cp.async.cg`) |
 | `BQ=4` dense causal Flash-MQA prefill (`Shared<4>` = `40 KiB`, `__launch_bounds__(128, 2)` in `dsa_attention.cu`; `MiaAI-Lab` `NC_DSA_DENSE_BQ4` style) | Passed all FP64 oracle tests, `+0.2%` on pure dense `2K` (`4928` vs `4918`, `-1.3 ms`), **but** regressed `4K–64K` prefill `-0.3%` to `-0.8%` (`4K: 5682 → 5635`, `16K: 6653 → 6618`, `32K: 6706 → 6687`, `64K: 6456 → 6431`) because `40 KiB` SMEM reduced sparse-row occupancy (`3 → 2` CTAs/SM) | **Rejected** (keep `32 KiB` `3 CTAs/SM` `dsa_attention_prefill_kernel`) |
+| `INT4-asym-g32` (`u4.4` fractional zero-point, `4.50 b/wt`, zero extra VRAM; inspired by `tonyd2wild` E32) on MTP draft (`int4_mtp`) and all 4-bit layers (`int4_all`) | Cut weight quantization `rel_l2` by `-14.5%` to `-17.5%` (`0.0743` vs `0.0868` NVFP4) and ran `3.8–7.2%` faster in microbench (`420.6` vs `453.3 us` @ `T=1` on `[32768×3072]`), **but** in isolated same-binary live A/B, uniform g32 spacing hurt greedy code MTP acceptance (`2.148 → 1.903` `int4_mtp` / `1.962` `int4_all`), dropping `greedy_avg` `189.13 → 181.89` (`-3.8%`) / `183.40` (`-3.0%`) and `stoch_3_avg` `170.23 → 168.15` / `169.15` vs block-16 `E2M1` NVFP4 | **Rejected** (keep block-16 MSE-clipped NVFP4) |
 
 </details>
 
