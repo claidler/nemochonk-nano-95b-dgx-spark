@@ -9,5 +9,6 @@ This repository packages scripts, host-tuning recipes, benchmark harnesses, and 
 - **MXFP4-S2 Packing, KL-Arbitrage, Online Suffix Automaton (`suffix_automaton.h`), `u8`-Rank L2 DSA Indexer, & TMA `w2_col` MoE Prefill (`ldmatrix_trans`):** [`andginja/spark.cu`](https://github.com/andginja/spark.cu), licensed under the MIT License.
 - **Tensor Core `m16n8k16` Q2 `lm_head` Screen & Batched Sparse `W2` Load Inspiration:** [`sojufx/Mistral5-Nano-Lean-NVFP4-DGX-Spark`](https://github.com/sojufx/Mistral5-Nano-Lean-NVFP4-DGX-Spark).
 - **SAM Image-Placeholder Guard, Single-Copy `w2_col` TMA Prefill Adaptation, `B=5, 7` Graph Buckets, & UMA `MemAvailable` Watchdog:** [`prestonlogan/Mistral5-NemoChonk-Nano-Single-DGX-Spark`](https://github.com/prestonlogan/Mistral5-NemoChonk-Nano-Single-DGX-Spark) & [`prestonlogan/hibana`](https://github.com/prestonlogan/hibana), licensed under the MIT License.
+- **Zero-Logits Q2 `lm_head` Screening & Sparse `W2` ReLU² Activation Threshold Inspiration:** [`einfachllm/tortoise`](https://github.com/einfachllm/tortoise).
 
 Our additions in `patches/` (NVFP4 draft-only `lm_head` and OpenAI/Moss `reasoning_effort` alias mapping) and operational scripts are released under the Apache License 2.0.

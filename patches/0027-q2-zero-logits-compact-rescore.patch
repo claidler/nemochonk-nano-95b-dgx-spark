@@ -1,0 +1,676 @@
+From 6ea24bcd4344a0fcd7f94d058766cba4d22b4061 Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:25:39 +0000
+Subject: [PATCH 27/28] Patch 0027: Zero-logits Q2 MMA LM-head compact BF16
+ rescore (0-KL bit-exact)
+
+---
+ src/kernels/head/head.h             |   8 +
+ src/kernels/head/tp2_topk_sample.cu |  93 +++++++
+ src/kernels/linear/linear.h         |   8 +
+ src/kernels/linear/mxfp8_kernels.cu | 371 ++++++++++++++++++++++++++++
+ src/model/batch_step_runner.cpp     |  61 ++++-
+ src/model/batch_step_runner.h       |   6 +-
+ 6 files changed, 532 insertions(+), 15 deletions(-)
+
+diff --git a/src/kernels/head/head.h b/src/kernels/head/head.h
+index 0ee4121..8938f68 100644
+--- a/src/kernels/head/head.h
++++ b/src/kernels/head/head.h
+@@ -267,6 +267,14 @@ void head_verify_topk(const float* logits, std::int32_t rows, std::int32_t local
+                       const std::int32_t* drafts = nullptr, std::int32_t width = 1,
+                       const std::uint32_t* masks = nullptr, const std::int32_t* mask_rows = nullptr);
+ 
++// Zero-logits compact Top-K extraction directly from Q2/BF16 candidate arrays [rows, max_cands].
++void head_verify_topk_compact(const std::int32_t* cand_ids, const float* cand_scores,
++                              const std::int32_t* cand_cnt, std::int32_t max_cands,
++                              std::int32_t rows, std::int32_t offset, std::int32_t k,
++                              const SamplingConfig* cfgs, LocalTopKEntry* out,
++                              cudaStream_t stream, const std::int32_t* drafts,
++                              std::int32_t width);
++
+ // Merges `local_topk[t]` (K) + `peer_topk[t]` (K) into a bit-identical globally sorted Top-K
+ // (ties broken deterministically by lower token_id, independent of rank ordering), then applies
+ // temperature / top_k / min_p / top_p / greedy argmax with counter-based SplitMix64 RNG keyed by
+diff --git a/src/kernels/head/tp2_topk_sample.cu b/src/kernels/head/tp2_topk_sample.cu
+index 8cd160a..67bc14f 100644
+--- a/src/kernels/head/tp2_topk_sample.cu
++++ b/src/kernels/head/tp2_topk_sample.cu
+@@ -694,4 +694,97 @@ void head_sample_from_merged_topk_batched(
+     CUDA_CHECK(cudaGetLastError());
+ }
+ 
++
++namespace {
++__global__ __launch_bounds__(256) void verify_compact_topk_kernel(
++    const std::int32_t* __restrict__ cand_ids, const float* __restrict__ cand_scores,
++    const std::int32_t* __restrict__ cand_cnt, std::int32_t max_cands,
++    const SamplingConfig* __restrict__ cfgs, const std::int32_t* __restrict__ drafts,
++    std::int32_t width, std::int32_t offset, LocalTopKEntry* __restrict__ out) {
++    pdl_trigger();
++    pdl_wait();
++    const int tid  = static_cast<int>(threadIdx.x);
++    const int lane = tid & 31;
++    const int t    = static_cast<int>(blockIdx.x);
++
++    const auto* c    = pdl_coherent(cfgs) + t;
++    const int cnt    = pdl_coherent(cand_cnt)[t];
++    const int* ids   = pdl_coherent(cand_ids) + static_cast<std::int64_t>(t) * max_cands;
++    const float* scr = pdl_coherent(cand_scores) + static_cast<std::int64_t>(t) * max_cands;
++    const int* dptr  = pdl_coherent(drafts);
++    const int col    = dptr ? (t % width) : 0;
++    const bool pen   = c->uses_token_counts();
++
++    VerifyKey best = 0ull;
++    if (!(c->temperature > 0.f)) {
++        for (int i = tid; i < cnt; i += 256) {
++            const int v  = ids[i];
++            const int id = offset + v;
++            if (c->target_filter.size && !target_token_allowed(c->target_filter, id)) continue;
++            float x = scr[i];
++            if (::isnan(x)) x = -CUDART_INF_F;
++            else if (pen) {
++                std::uint32_t cnt_tok = c->token_counts ? std::uint32_t(c->token_counts[id]) : 0u;
++                for (int j = 0; j < col; ++j) cnt_tok += (dptr[t - col + j] == id);
++                x = apply_token_penalties(x, *c, static_cast<int>(cnt_tok));
++            }
++            const VerifyKey k = sampling_sort_key(x, id);
++            if (k > best) best = k;
++        }
++        __shared__ VerifyKey buf[256];
++        best = sampling_block_max_key(best, buf);
++        if (tid < kSamplerCandidateCap) {
++            out[t * kSamplerCandidateCap + tid] =
++                (tid == 0 && best)
++                    ? LocalTopKEntry{sampling_key_float(best), sampling_key_index(best)}
++                    : LocalTopKEntry{-CUDART_INF_F, INT_MAX};
++        }
++        return;
++    }
++
++    VerifyKey wtop = 0ull;
++    for (int base = 0; base < cnt; base += 256) {
++        const int i = base + tid;
++        VerifyKey k = 0ull;
++        if (i < cnt) {
++            const int v  = ids[i];
++            const int id = offset + v;
++            if (!c->target_filter.size || target_token_allowed(c->target_filter, id)) {
++                float x = scr[i];
++                if (::isnan(x)) x = -CUDART_INF_F;
++                else if (pen) {
++                    std::uint32_t cnt_tok = c->token_counts ? std::uint32_t(c->token_counts[id]) : 0u;
++                    for (int j = 0; j < col; ++j) cnt_tok += (dptr[t - col + j] == id);
++                    x = apply_token_penalties(x, *c, static_cast<int>(cnt_tok));
++                }
++                k = sampling_sort_key(x, id);
++            }
++        }
++        const VerifyKey sorted = sampling_warp_sort32_desc(k, lane);
++        wtop = (base == 0) ? sorted : merge_descending(wtop, sorted, lane);
++    }
++    __shared__ VerifyKey buf[256];
++    wtop = reduce_verify_warps(wtop, buf);
++    if (tid < kSamplerCandidateCap) {
++        out[t * kSamplerCandidateCap + tid] =
++            wtop ? LocalTopKEntry{sampling_key_float(wtop), sampling_key_index(wtop)}
++                 : LocalTopKEntry{-CUDART_INF_F, INT_MAX};
++    }
++}
++}  // namespace
++
++void head_verify_topk_compact(const std::int32_t* cand_ids, const float* cand_scores,
++                              const std::int32_t* cand_cnt, std::int32_t max_cands,
++                              std::int32_t rows, std::int32_t offset, std::int32_t k,
++                              const SamplingConfig* cfgs, LocalTopKEntry* out,
++                              cudaStream_t stream, const std::int32_t* drafts,
++                              std::int32_t width) {
++    if (rows <= 0) return;
++    if (k != kSamplerCandidateCap) {
++        throw std::invalid_argument("head_verify_topk_compact: k must equal kSamplerCandidateCap");
++    }
++    CUDA_CHECK(pdl_launch(verify_compact_topk_kernel, dim3(rows), dim3(256), 0, stream,
++                          cand_ids, cand_scores, cand_cnt, max_cands, cfgs, drafts, width, offset, out));
++}
++
+ } // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/linear.h b/src/kernels/linear/linear.h
+index bb1f8bc..cb24669 100644
+--- a/src/kernels/linear/linear.h
++++ b/src/kernels/linear/linear.h
+@@ -200,4 +200,12 @@ void linear_q2_screen_bf16_rescore(const __nv_bfloat16* x, std::int32_t tokens,
+                                    void* workspace, std::size_t workspace_bytes,
+                                    cudaStream_t stream);
+ 
++// Zero-logits Q2 MMA screen + exact BF16 rescore -> compact candidate arrays (never touches logits[tokens, n]).
++void linear_q2_screen_bf16_compact(const __nv_bfloat16* x, std::int32_t tokens,
++                                   const Q2Weight& q2, const Bf16Weight& exact,
++                                   std::int32_t* cand_ids, float* cand_scores,
++                                   std::int32_t* cand_cnt, std::int32_t max_cands,
++                                   void* workspace, std::size_t workspace_bytes,
++                                   cudaStream_t stream);
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/kernels/linear/mxfp8_kernels.cu b/src/kernels/linear/mxfp8_kernels.cu
+index f715bb5..915bad3 100644
+--- a/src/kernels/linear/mxfp8_kernels.cu
++++ b/src/kernels/linear/mxfp8_kernels.cu
+@@ -12,6 +12,7 @@
+ #include "kernels/common/mma.cuh"
+ #include "kernels/common/mx_mma.cuh"
+ #include "kernels/common/pdl.cuh"
++#include "kernels/common/score_id_order.cuh"
+ #include "kernels/common/warp.cuh"
+ #include "kernels/linear/linear.h"
+ #include "kernels/linear/linear_output.cuh"
+@@ -2170,4 +2171,374 @@ void linear_q2_screen_bf16_rescore(const __nv_bfloat16* x, std::int32_t tokens,
+                           stream, x, exact.data, exact.n, exact.k, cand_ids, cand_cnt, logits));
+ }
+ 
++
++namespace {
++
++__device__ __forceinline__ std::uint64_t q2_warp_sort32_desc(std::uint64_t v, int lane) {
++#pragma unroll
++    for (int size = 2; size <= 32; size <<= 1) {
++        const bool asc = ((lane & size) != 0);
++#pragma unroll
++        for (int stride = size >> 1; stride > 0; stride >>= 1) {
++            const std::uint64_t o = __shfl_xor_sync(0xffffffffu, v, stride);
++            const bool lo_lane    = ((lane & stride) == 0);
++            const bool take_max   = (lo_lane != asc);
++            v                     = take_max ? (v > o ? v : o) : (v < o ? v : o);
++        }
++    }
++    return v;
++}
++
++__device__ __forceinline__ std::uint64_t q2_warp_merge_top32(std::uint64_t a, std::uint64_t b, int lane) {
++    const std::uint64_t b_rev = __shfl_sync(0xffffffffu, b, 31 - lane);
++    std::uint64_t v           = (a > b_rev) ? a : b_rev;
++#pragma unroll
++    for (int stride = 16; stride > 0; stride >>= 1) {
++        const std::uint64_t o = __shfl_xor_sync(0xffffffffu, v, stride);
++        const bool take_max   = ((lane & stride) == 0);
++        v                     = take_max ? (v > o ? v : o) : (v < o ? v : o);
++    }
++    return v;
++}
++
++constexpr int kQ2ZeroSplits   = 96;  // 2 full waves on GB10 (48 SMs)
++constexpr int kQ2ZeroPerSplit = 16;  // 96 * 16 = 1536 candidates/token (12 KiB/tok, 100% L2!)
++
++// Zero-logits Tensor Core m16n8k16 2-bit screen: keeps per-CTA top-32 in warp registers
++// and writes only top-16 (12 KiB/tok) to workspace instead of 524 KiB/tok logits!
++template <int Warps, int Stage>
++__global__ __launch_bounds__(Warps * 32) void q2_screen_mma_partial_topk_kernel(
++    const __nv_bfloat16* __restrict__ x, const std::uint32_t* __restrict__ codes,
++    const __half2* __restrict__ scales, std::int32_t n, std::int32_t k,
++    std::int32_t live_tokens, std::uint64_t* __restrict__ partial_keys) {
++    constexpr int kPitch = Stage + 8;
++    const int tid        = static_cast<int>(threadIdx.x);
++    const int warp       = tid >> 5;
++    const int lane       = tid & 31;
++    const int row        = lane >> 2;  // 0..7
++    const int pair       = lane & 3;   // 0..3
++
++    pdl_trigger();
++    pdl_wait();
++    x = pdl_coherent(x);
++
++    __shared__ union {
++        __align__(16) __half activations[8][kPitch];        // 8,320 B
++        __align__(16) std::uint64_t cand[8][Warps * 16];    // 8,192 B
++    } smem;
++    __shared__ float s_cut[8];
++    __shared__ int s_nc[8];
++
++    if (tid < 8) s_cut[tid] = -1e30f;
++    __syncthreads();
++
++    // Warp `warp` (0..7) owns token `warp`'s running top-32 descending keys across all tile iterations.
++    std::uint64_t top32 = 0ull;
++
++    const std::int32_t k_groups  = k >> 6;
++    const int num_steps          = k / Stage;
++    const int total_tiles        = n >> 4;
++    const int stride_tiles       = static_cast<int>(gridDim.x) * Warps;
++
++    for (int tile_base = static_cast<int>(blockIdx.x) * Warps; tile_base < total_tiles;
++         tile_base += stride_tiles) {
++        const int tile       = tile_base + warp;
++        const bool warp_act  = (tile < total_tiles);
++        const std::uint32_t* packed = codes + static_cast<std::int64_t>(tile) * k_groups * 64 + lane;
++        const __half2* params       = scales + static_cast<std::int64_t>(tile) * k_groups * 16 + row;
++
++        float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
++        for (int step = 0; step < num_steps; ++step) {
++            for (int item = tid; item < 8 * (Stage / 8); item += Warps * 32) {
++                const int sample = item / (Stage / 8);
++                const int col    = (item % (Stage / 8)) * 8;
++                if (sample < live_tokens) {
++                    const uint4 raw = *reinterpret_cast<const uint4*>(
++                        x + static_cast<std::int64_t>(sample) * k + step * Stage + col);
++                    const __nv_bfloat162* b2 = reinterpret_cast<const __nv_bfloat162*>(&raw);
++                    __half2 h2[4];
++#pragma unroll
++                    for (int j = 0; j < 4; ++j) h2[j] = __float22half2_rn(__bfloat1622float2(b2[j]));
++                    *reinterpret_cast<uint4*>(&smem.activations[sample][col]) =
++                        *reinterpret_cast<const uint4*>(h2);
++                } else {
++                    *reinterpret_cast<uint4*>(&smem.activations[sample][col]) = make_uint4(0u, 0u, 0u, 0u);
++                }
++            }
++            __syncthreads();
++
++            if (warp_act) {
++#pragma unroll
++                for (int group = 0; group < Stage / 64; ++group) {
++                    const int index    = step * (Stage / 64) + group;
++                    const __half2 low  = __ldcs(params + index * 16);
++                    const __half2 high = __ldcs(params + index * 16 + 8);
++                    const __half2 s_lo = __low2half2(low);
++                    const __half2 o_lo = __high2half2(low);
++                    const __half2 s_hi = __low2half2(high);
++                    const __half2 o_hi = __high2half2(high);
++#pragma unroll
++                    for (int sub = 0; sub < 2; ++sub) {
++                        const std::uint32_t word = __ldcs(packed + index * 64 + sub * 32);
++#pragma unroll
++                        for (int part = 0; part < 2; ++part) {
++                            const std::uint32_t bits = word >> (part * 16);
++                            const std::uint32_t a0   = unpack_q2_mma_u32(bits, s_lo, o_lo);
++                            const std::uint32_t a1   = unpack_q2_mma_u32(bits >> 4, s_hi, o_hi);
++                            const std::uint32_t a2   = unpack_q2_mma_u32(bits >> 8, s_lo, o_lo);
++                            const std::uint32_t a3   = unpack_q2_mma_u32(bits >> 12, s_hi, o_hi);
++                            const int col            = group * 64 + sub * 32 + part * 16 + 2 * pair;
++                            const std::uint32_t b0   = *reinterpret_cast<const std::uint32_t*>(&smem.activations[row][col]);
++                            const std::uint32_t b1   = *reinterpret_cast<const std::uint32_t*>(&smem.activations[row][col + 8]);
++                            asm volatile(
++                                "mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
++                                "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
++                                : "+f"(acc[0]), "+f"(acc[1]), "+f"(acc[2]), "+f"(acc[3])
++                                : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
++                        }
++                    }
++                }
++            }
++            __syncthreads();
++        }
++
++        // Fast threshold check: only candidates beating current 32nd-best enter SMEM merge!
++        const int t0 = 2 * pair;
++        const int t1 = 2 * pair + 1;
++        const float c0 = (t0 < live_tokens) ? s_cut[t0] : 1e30f;
++        const float c1 = (t1 < live_tokens) ? s_cut[t1] : 1e30f;
++        const bool b0 = warp_act && (t0 < live_tokens) && isfinite(acc[0]) && (acc[0] > c0);
++        const bool b2 = warp_act && (t0 < live_tokens) && isfinite(acc[2]) && (acc[2] > c0);
++        const bool b1 = warp_act && (t1 < live_tokens) && isfinite(acc[1]) && (acc[1] > c1);
++        const bool b3 = warp_act && (t1 < live_tokens) && isfinite(acc[3]) && (acc[3] > c1);
++        if (__syncthreads_or(b0 || b1 || b2 || b3)) {
++            if (tid < 8) s_nc[tid] = 0;
++            __syncthreads();
++            const std::int32_t tok = tile * 16 + row;
++            if (b0) smem.cand[t0][atomicAdd(&s_nc[t0], 1)] = score_id_order_key(acc[0], tok);
++            if (b2) smem.cand[t0][atomicAdd(&s_nc[t0], 1)] = score_id_order_key(acc[2], tok + 8);
++            if (b1) smem.cand[t1][atomicAdd(&s_nc[t1], 1)] = score_id_order_key(acc[1], tok);
++            if (b3) smem.cand[t1][atomicAdd(&s_nc[t1], 1)] = score_id_order_key(acc[3], tok + 8);
++            __syncthreads();
++            if (warp < live_tokens) {
++                const int nc = s_nc[warp];
++                for (int base = 0; base < nc; base += 32) {
++                    const std::uint64_t ck = (base + lane < nc) ? smem.cand[warp][base + lane] : 0ull;
++                    top32 = q2_warp_merge_top32(top32, q2_warp_sort32_desc(ck, lane), lane);
++                }
++                if (lane == 31 && top32 != 0ull) {
++                    s_cut[warp] = score_from_order_key(top32);
++                }
++            }
++            __syncthreads();
++        }
++    }
++
++    if (warp < live_tokens && lane < kQ2ZeroPerSplit) {
++        partial_keys[(static_cast<std::int64_t>(warp) * static_cast<int>(gridDim.x) +
++                      static_cast<int>(blockIdx.x)) * kQ2ZeroPerSplit + lane] = top32;
++    }
++}
++
++// Pass 2 (Zero-Logits): merge kQ2ZeroSplits * kQ2ZeroPerSplit (1536) L2-hot keys -> exact top max_cands!
++__global__ __launch_bounds__(256) void q2_merge_partial_topcands_kernel(
++    const std::uint64_t* __restrict__ partial_keys, std::int32_t total_keys,
++    std::int32_t max_cands, std::int32_t* __restrict__ cand_ids,
++    std::int32_t* __restrict__ cand_cnt) {
++    pdl_trigger();
++    pdl_wait();
++    const int t   = static_cast<int>(blockIdx.x);
++    const int tid = static_cast<int>(threadIdx.x);
++    const std::uint64_t* in = pdl_coherent(partial_keys) + static_cast<std::int64_t>(t) * total_keys;
++
++    __shared__ std::uint64_t s_keys[kQ2ZeroSplits * kQ2ZeroPerSplit];
++    __shared__ std::uint32_t s_hist[256];
++    __shared__ float s_wmax[8];
++    __shared__ float s_wmin[8];
++    __shared__ int s_cut_bin;
++    __shared__ int s_out_cnt;
++
++    float lmax = -1e30f;
++    float lmin = 1e30f;
++    for (int i = tid; i < total_keys; i += 256) {
++        const std::uint64_t k = in[i];
++        s_keys[i] = k;
++        if (k != 0ull) {
++            const float v = score_from_order_key(k);
++            if (v > lmax) lmax = v;
++            if (v < lmin) lmin = v;
++        }
++    }
++    s_hist[tid] = 0u;
++    lmax = warp_max(lmax);
++#pragma unroll
++    for (int d = 16; d > 0; d >>= 1) {
++        const float o = __shfl_xor_sync(0xffffffffu, lmin, d);
++        if (o < lmin) lmin = o;
++    }
++    if ((tid & 31) == 0) {
++        s_wmax[tid >> 5] = lmax;
++        s_wmin[tid >> 5] = lmin;
++    }
++    __syncthreads();
++    if (tid == 0) {
++        float gmax = -1e30f, gmin = 1e30f;
++        for (int w = 0; w < 8; ++w) {
++            if (s_wmax[w] > gmax) gmax = s_wmax[w];
++            if (s_wmin[w] < gmin) gmin = s_wmin[w];
++        }
++        s_wmax[0] = gmax;
++        s_wmin[0] = gmin;
++        s_out_cnt = 0;
++    }
++    __syncthreads();
++
++    const float gmax  = s_wmax[0];
++    const float gmin  = s_wmin[0];
++    const float span  = fmaxf(gmax - gmin, 1e-6f);
++    const float scale = 255.0f / span;
++
++    for (int i = tid; i < total_keys; i += 256) {
++        const std::uint64_t k = s_keys[i];
++        if (k != 0ull) {
++            const float v = score_from_order_key(k);
++            int b = static_cast<int>((v - gmin) * scale);
++            if (b < 0) b = 0;
++            if (b > 255) b = 255;
++            atomicAdd(&s_hist[b], 1u);
++        }
++    }
++    __syncthreads();
++
++    if (tid == 0) {
++        int cum = 0;
++        int cb  = 0;
++        for (int b = 255; b >= 0; --b) {
++            cum += static_cast<int>(s_hist[b]);
++            if (cum >= max_cands) {
++                cb = b;
++                break;
++            }
++        }
++        s_cut_bin = cb;
++    }
++    __syncthreads();
++
++    const int cb = s_cut_bin;
++    std::int32_t* out = cand_ids + static_cast<std::int64_t>(t) * max_cands;
++    for (int i = tid; i < total_keys; i += 256) {
++        const std::uint64_t k = s_keys[i];
++        if (k != 0ull) {
++            const float v = score_from_order_key(k);
++            int b = static_cast<int>((v - gmin) * scale);
++            if (b < 0) b = 0;
++            if (b > 255) b = 255;
++            if (b > cb) {
++                const int pos = atomicAdd(&s_out_cnt, 1);
++                if (pos < max_cands) out[pos] = id_from_order_key(k);
++            }
++        }
++    }
++    __syncthreads();
++    for (int i = tid; i < total_keys; i += 256) {
++        const std::uint64_t k = s_keys[i];
++        if (k != 0ull) {
++            const float v = score_from_order_key(k);
++            int b = static_cast<int>((v - gmin) * scale);
++            if (b < 0) b = 0;
++            if (b > 255) b = 255;
++            if (b == cb) {
++                const int pos = atomicAdd(&s_out_cnt, 1);
++                if (pos < max_cands) out[pos] = id_from_order_key(k);
++            }
++        }
++    }
++    __syncthreads();
++    if (tid == 0) {
++        const int c = s_out_cnt;
++        cand_cnt[t] = (c < max_cands) ? c : max_cands;
++    }
++}
++
++// Pass 3 (Zero-Logits): Exact BF16 dot product on compact cand_ids -> compact cand_scores!
++__global__ __launch_bounds__(256) void bf16_rescore_cands_compact_kernel(
++    const __nv_bfloat16* __restrict__ x, const __nv_bfloat16* __restrict__ w,
++    std::int32_t n, std::int32_t k, std::int32_t max_cands,
++    const std::int32_t* __restrict__ cand_ids, const std::int32_t* __restrict__ cand_cnt,
++    float* __restrict__ cand_scores) {
++    pdl_trigger();
++    pdl_wait();
++    const int warp          = static_cast<int>(threadIdx.x) >> 5;
++    const int lane          = static_cast<int>(threadIdx.x) & 31;
++    const std::int32_t t    = static_cast<std::int32_t>(blockIdx.y);
++    const std::int32_t cidx = static_cast<std::int32_t>(blockIdx.x) * 8 + warp;
++
++    const std::int32_t cnt = pdl_coherent(cand_cnt)[t];
++    if (cidx >= cnt) return;
++    const std::int32_t row = pdl_coherent(cand_ids)[static_cast<std::int64_t>(t) * max_cands + cidx];
++    if (row < 0 || row >= n) return;
++
++    const __nv_bfloat16* xp = pdl_coherent(x) + static_cast<std::int64_t>(t) * k;
++    const __nv_bfloat16* wp = w + static_cast<std::int64_t>(row) * k;
++
++    float acc = 0.0f;
++    for (std::int32_t c = lane * 8; c < k; c += 256) {
++        const uint4 wr = *reinterpret_cast<const uint4*>(wp + c);
++        const uint4 xr = *reinterpret_cast<const uint4*>(xp + c);
++        const __nv_bfloat162* w2 = reinterpret_cast<const __nv_bfloat162*>(&wr);
++        const __nv_bfloat162* x2 = reinterpret_cast<const __nv_bfloat162*>(&xr);
++#pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            const float2 wf = __bfloat1622float2(w2[j]);
++            const float2 xf = __bfloat1622float2(x2[j]);
++            acc = fmaf(wf.x, xf.x, acc);
++            acc = fmaf(wf.y, xf.y, acc);
++        }
++    }
++    const float total = warp_sum(acc);
++    if (lane == 0) {
++        cand_scores[static_cast<std::int64_t>(t) * max_cands + cidx] = total;
++    }
++}
++
++}  // namespace
++
++void linear_q2_screen_bf16_compact(const __nv_bfloat16* x, std::int32_t tokens,
++                                   const Q2Weight& q2, const Bf16Weight& exact,
++                                   std::int32_t* cand_ids, float* cand_scores,
++                                   std::int32_t* cand_cnt, std::int32_t max_cands,
++                                   void* workspace, std::size_t workspace_bytes,
++                                   cudaStream_t stream) {
++    if (tokens <= 0) return;
++    if (!q2.mma_layout || (q2.n & 15) != 0 || (q2.k % 512) != 0 || q2.n != exact.n || q2.k != exact.k) {
++        throw std::invalid_argument("linear_q2_screen_bf16_compact: invalid dimensions");
++    }
++    if (tokens > 8) {
++        for (std::int32_t off = 0; off < tokens; off += 8) {
++            const std::int32_t sub = (tokens - off < 8) ? (tokens - off) : 8;
++            linear_q2_screen_bf16_compact(x + static_cast<std::int64_t>(off) * q2.k, sub, q2, exact,
++                                          cand_ids + static_cast<std::int64_t>(off) * max_cands,
++                                          cand_scores + static_cast<std::int64_t>(off) * max_cands,
++                                          cand_cnt + off, max_cands, workspace, workspace_bytes, stream);
++        }
++        return;
++    }
++    constexpr int kTotalKeys = kQ2ZeroSplits * kQ2ZeroPerSplit;
++    const std::size_t need = align256(static_cast<std::size_t>(tokens) * kTotalKeys * sizeof(std::uint64_t));
++    if (!workspace || workspace_bytes < need) {
++        throw std::invalid_argument("linear_q2_screen_bf16_compact: insufficient workspace");
++    }
++    auto* partial_keys = static_cast<std::uint64_t*>(workspace);
++    constexpr int kWarps = 8;
++    CUDA_CHECK(pdl_launch(q2_screen_mma_partial_topk_kernel<kWarps, 512>, dim3(kQ2ZeroSplits),
++                          dim3(kWarps * 32), 0, stream, x,
++                          reinterpret_cast<const std::uint32_t*>(q2.codes), q2.scales, q2.n, q2.k,
++                          tokens, partial_keys));
++    CUDA_CHECK(pdl_launch(q2_merge_partial_topcands_kernel, dim3(tokens), dim3(256), 0, stream,
++                          partial_keys, kTotalKeys, max_cands, cand_ids, cand_cnt));
++    CUDA_CHECK(pdl_launch(bf16_rescore_cands_compact_kernel,
++                          dim3(div_up(max_cands, 8), tokens), dim3(256), 0, stream, x, exact.data,
++                          exact.n, exact.k, max_cands, cand_ids, cand_cnt, cand_scores));
++}
++
+ }  // namespace chonkengine::kernels
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index b31efa7..ca4373f 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -698,7 +698,7 @@ void BatchStepRunner::reset_graphs() {
+ }
+ 
+ void BatchStepRunner::enqueue_step_graph(int32_t B_bucket, int32_t T_bucket, int32_t max_keys,
+-                                         cudaStream_t s) {
++                                         bool has_mask, cudaStream_t s) {
+     auto& ws                  = rt_.ws();
+     auto& st                  = rt_.state();
+     auto& fwd                 = rt_.forward();
+@@ -727,15 +727,47 @@ void BatchStepRunner::enqueue_step_graph(int32_t B_bucket, int32_t T_bucket, int
+     io.active_slots      = in_dev_->active_slots;
+     io.block_tables      = batch_block_tables_dev_;
+     io.max_pages_per_seq = max_pages;
+-    io.compute_logits    = true;
++    static const bool q2_zero_logits = []() {
++        const char* v = std::getenv("CHONKENGINE_Q2_ZERO_LOGITS");
++        return !(v && v[0] == '0');
++    }();
++    static const int32_t q2_max_t = []() {
++        const char* v = std::getenv("CHONKENGINE_Q2_LM_HEAD_MAX_T");
++        return (v && *v) ? std::atoi(v) : 4;
++    }();
++    static const int32_t q2_max_cands = []() {
++        const char* v = std::getenv("CHONKENGINE_Q2_MAX_CANDS");
++        const int x = (v && *v) ? std::atoi(v) : 128;
++        return std::clamp<int32_t>(x, 32, 1024);
++    }();
++    const auto& lm = rt_.weights().lm_head();
++    const bool use_zero_logits =
++        q2_zero_logits && !has_mask && M <= q2_max_t &&
++        lm.is_q2() && lm.q2.mma_layout && lm.bf16.data != nullptr;
++
++    io.compute_logits    = !use_zero_logits;
+     io.last_row_only     = false;
+-    fwd.run_trunk(io, s, (rt_.tp_size() == 2) ? &in_dev_->head_tiles : nullptr);
++    fwd.run_trunk(io, s, (rt_.tp_size() == 2 && has_mask) ? &in_dev_->head_tiles : nullptr);
+ 
+     // 4. Local Top-K extraction + optional TP=2 dual-rail RoCEv2 Top-K exchange.
+-    k::head_verify_topk(ws.logits, M, v_local, v_off, k::kDraftSupport, row_cfgs_dev_,
+-                        ws.local_topk, ws.sample_ws, ws.sample_ws_bytes, s, nullptr,
+-                        T_bucket > 1 ? in_dev_->drafts : nullptr, T_bucket,
+-                        static_cast<const uint32_t*>(mask_dev_.p), in_dev_->mask_row_idx);
++    if (use_zero_logits) {
++        auto* base_u8    = static_cast<uint8_t*>(ws.sample_ws);
++        const std::size_t ids_b = ((static_cast<std::size_t>(M) * q2_max_cands * sizeof(int32_t)) + 255u) & ~std::size_t{255u};
++        const std::size_t scr_b = ((static_cast<std::size_t>(M) * q2_max_cands * sizeof(float)) + 255u) & ~std::size_t{255u};
++        auto* cand_ids   = reinterpret_cast<int32_t*>(base_u8);
++        auto* cand_scr   = reinterpret_cast<float*>(base_u8 + ids_b);
++        auto* cand_cnt   = reinterpret_cast<int32_t*>(base_u8 + ids_b + scr_b);
++        k::linear_q2_screen_bf16_compact(ws.hidden, M, lm.q2, lm.bf16, cand_ids, cand_scr, cand_cnt,
++                                         q2_max_cands, ws.linear_ws, ws.linear_ws_bytes, s);
++        k::head_verify_topk_compact(cand_ids, cand_scr, cand_cnt, q2_max_cands, M, v_off,
++                                    k::kDraftSupport, row_cfgs_dev_, ws.local_topk, s,
++                                    T_bucket > 1 ? in_dev_->drafts : nullptr, T_bucket);
++    } else {
++        k::head_verify_topk(ws.logits, M, v_local, v_off, k::kDraftSupport, row_cfgs_dev_,
++                            ws.local_topk, ws.sample_ws, ws.sample_ws_bytes, s, nullptr,
++                            T_bucket > 1 ? in_dev_->drafts : nullptr, T_bucket,
++                            static_cast<const uint32_t*>(mask_dev_.p), in_dev_->mask_row_idx);
++    }
+     const k::LocalTopKEntry* peer = nullptr;
+     if (rt_.tp_size() == 2) {
+         comm::launch_tp2_exchange_topk(s, rt_.comm()->device_handle(), /*slot=*/126u,
+@@ -766,8 +798,8 @@ void BatchStepRunner::enqueue_step_graph(int32_t B_bucket, int32_t T_bucket, int
+ }
+ 
+ DecodeGraphExecutable& BatchStepRunner::get_or_capture_graph(int32_t B_bucket, int32_t T_bucket,
+-                                                             int32_t max_keys) {
+-    const GraphKey key{B_bucket, T_bucket, max_keys};
++                                                             int32_t max_keys, bool has_mask) {
++    const GraphKey key{B_bucket, T_bucket, max_keys, has_mask};
+     auto it = graphs_.find(key);
+     if (it != graphs_.end()) return *it->second;
+ 
+@@ -786,7 +818,7 @@ DecodeGraphExecutable& BatchStepRunner::get_or_capture_graph(int32_t B_bucket, i
+ 
+     DecodeGraphDefinition def;
+     def.capture(rt_.stream(),
+-                [&] { enqueue_step_graph(B_bucket, T_bucket, max_keys, rt_.stream()); });
++                [&] { enqueue_step_graph(B_bucket, T_bucket, max_keys, has_mask, rt_.stream()); });
+     auto exec = std::make_unique<DecodeGraphExecutable>();
+     exec->instantiate(def);
+     exec->upload(rt_.stream());
+@@ -909,8 +941,13 @@ std::vector<BatchDecodeOutput> BatchStepRunner::step(std::span<const BatchDecode
+ 
+     // Ensure the CUDA graph for (B_bucket, T_bucket, max_keys) is captured BEFORE populating
+     // `in_host_`, because first-time capture seeds `in_host_` with safe dummy slots!
++    bool has_mask = false;
++    for (int32_t b = 0; b < B && !has_mask; ++b) {
++        const auto& e = entries[static_cast<std::size_t>(b)];
++        if (e.local_logit_mask != nullptr || !e.local_logit_masks.empty()) has_mask = true;
++    }
+     DecodeGraphExecutable* graph_exec =
+-        use_graphs_ ? &get_or_capture_graph(B_bucket, T_bucket, max_keys) : nullptr;
++        use_graphs_ ? &get_or_capture_graph(B_bucket, T_bucket, max_keys, has_mask) : nullptr;
+ 
+     // Populate zero-copy mapped host input struct.
+     int32_t mask_count = 0;
+@@ -1003,7 +1040,7 @@ std::vector<BatchDecodeOutput> BatchStepRunner::step(std::span<const BatchDecode
+     if (graph_exec != nullptr) {
+         graph_exec->launch(s);
+     } else {
+-        enqueue_step_graph(B_bucket, T_bucket, max_keys, s);
++        enqueue_step_graph(B_bucket, T_bucket, max_keys, has_mask, s);
+     }
+     CUDA_CHECK(cudaStreamSynchronize(s));
+ 
+diff --git a/src/model/batch_step_runner.h b/src/model/batch_step_runner.h
+index a2b993c..921c2ad 100644
+--- a/src/model/batch_step_runner.h
++++ b/src/model/batch_step_runner.h
+@@ -112,14 +112,14 @@ public:
+     [[nodiscard]] bool has_mtp() const noexcept { return rt_.has_mtp(); }
+ 
+ private:
+-    using GraphKey         = std::tuple<int32_t, int32_t, int32_t>;           // (B_bucket, T_bucket, max_keys_bucket)
++    using GraphKey         = std::tuple<int32_t, int32_t, int32_t, bool>;     // (B_bucket, T_bucket, max_keys_bucket, has_mask)
+     using MtpGraphKey      = std::tuple<int32_t, int32_t, int32_t>;           // (commit_count, depth, max_keys_bucket)
+     using MtpBatchGraphKey = std::tuple<int32_t, int32_t, int32_t, int32_t>;  // (B_bucket, nt_w, depth, max_keys_bucket)
+ 
+     static int32_t select_batch_bucket(int32_t actual_b) noexcept;
+     DecodeGraphExecutable& get_or_capture_graph(int32_t B_bucket, int32_t T_bucket,
+-                                                int32_t max_keys);
+-    void enqueue_step_graph(int32_t B_bucket, int32_t T_bucket, int32_t max_keys, cudaStream_t s);
++                                                int32_t max_keys, bool has_mask = false);
++    void enqueue_step_graph(int32_t B_bucket, int32_t T_bucket, int32_t max_keys, bool has_mask, cudaStream_t s);
+     DecodeGraphExecutable& get_or_capture_mtp_graph(int32_t commit_count, int32_t depth,
+                                                     int32_t max_keys);
+     void enqueue_mtp_graph(int32_t commit_count, int32_t depth, int32_t max_keys, cudaStream_t s);
+-- 
+2.43.0
+

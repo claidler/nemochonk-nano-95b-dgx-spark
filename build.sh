@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Clone pinned upstream totally-tim/chonkengine-dual-sparks, apply all 26 A/B-verified
+# Clone pinned upstream totally-tim/chonkengine-dual-sparks, apply all 28 A/B-verified
 # patches, build with exact IEEE FP32 CUDA flags and Cortex-X925 native host flags,
 # run all 28 GPU superkernel tests, and sync to worker.
 set -euo pipefail

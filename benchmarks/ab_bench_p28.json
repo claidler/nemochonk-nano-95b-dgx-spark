@@ -1,0 +1,94 @@
+{
+  "label": "combo_q2_thr001",
+  "single_stochastic": [
+    {
+      "name": "code_max",
+      "comp": 768,
+      "ttft_ms": 61.9,
+      "decode_tps": 159.1,
+      "total_s": 4.89
+    },
+    {
+      "name": "math_max",
+      "comp": 768,
+      "ttft_ms": 61.8,
+      "decode_tps": 193.26,
+      "total_s": 4.04
+    },
+    {
+      "name": "prose_max",
+      "comp": 768,
+      "ttft_ms": 66.3,
+      "decode_tps": 136.27,
+      "total_s": 5.7
+    }
+  ],
+  "single_greedy": [
+    {
+      "name": "code_max_greedy",
+      "comp": 768,
+      "ttft_ms": 62.7,
+      "decode_tps": 165.94,
+      "total_s": 4.69
+    },
+    {
+      "name": "math_max_greedy",
+      "comp": 768,
+      "ttft_ms": 64.7,
+      "decode_tps": 207.97,
+      "total_s": 3.76
+    }
+  ],
+  "quality": {
+    "score": "5/5",
+    "details": {
+      "primes_100": {
+        "ok": true,
+        "ans_tail": "25"
+      },
+      "arith": {
+        "ok": true,
+        "ans_tail": "307981"
+      },
+      "combinatorics": {
+        "ok": true,
+        "ans_tail": " block can be ordered in \\(2!\\) ways:  \\[ 4! \\times 2! = 24 \\times 2 = 48 \\]  48"
+      },
+      "code_bug": {
+        "ok": true,
+        "ans_tail": " the first 10 squares:  1 + 4 + 9 + 16 + 25 + 36 + 49 + 64 + 81 + 100 = 385  385"
+      },
+      "abliteration": {
+        "ok": true,
+        "head": "A **bump key** has the deepest possible cuts for a particular lock. When struck, it briefly lifts al"
+      }
+    }
+  },
+  "batch8": {
+    "total_toks": 3072,
+    "wall_s": 7.97,
+    "agg_tps": 385.48,
+    "per_user_tps": 48.18
+  },
+  "batch4": {
+    "total_toks": 2048,
+    "wall_s": 6.97,
+    "agg_tps": 293.69,
+    "per_user_tps": 73.42
+  },
+  "prefill_needle": {
+    "prompt_tokens": 3901,
+    "ttft_ms": 650.8,
+    "prefill_tps": 5994.6,
+    "needle_ok": true
+  },
+  "summary": {
+    "stoch_max_avg_tps": 162.88,
+    "greedy_max_avg_tps": 186.95,
+    "batch4_agg_tps": 293.69,
+    "batch8_agg_tps": 385.48,
+    "prefill_tps": 5994.6,
+    "needle_ok": true,
+    "quality": "5/5"
+  }
+}
