@@ -4,10 +4,10 @@
 
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![Hardware](https://img.shields.io/badge/Hardware-2x_NVIDIA_DGX_Spark_%28GB10%29-76B900.svg)](#prerequisites)
-[![Decode Speed](https://img.shields.io/badge/Decode-167_tok%2Fs_Stoch_%7C_190_Greedy_%7C_428_Edits-FF6F00.svg)](#performance-at-a-glance)
-[![Prefill](https://img.shields.io/badge/Prefill-up_to_7.18K_tok%2Fs-009688.svg)](#performance-at-a-glance)
+[![Decode Speed](https://img.shields.io/badge/Decode-176_tok%2Fs_Stoch_%7C_221_Greedy_%7C_510_B%3D8-FF6F00.svg)](#performance-at-a-glance)
+[![Prefill](https://img.shields.io/badge/Prefill-up_to_9.73K_tok%2Fs-009688.svg)](#performance-at-a-glance)
 [![Context & Vision](https://img.shields.io/badge/Context-1M_Tokens_%2B_Pixtral_30L_Vision-673AB7.svg)](#built-for-real-world-workloads)
-[![Verified Accuracy](https://img.shields.io/badge/7--Domain_Eval-156--160%2F174_%2890--92%25%29-2E7D32.svg)](#verified-quality--reliability)
+[![Verified Accuracy](https://img.shields.io/badge/7--Domain_Eval-172%2F174_%2898.85%25%29-2E7D32.svg)](#verified-quality--reliability)
 
 [Why This Recipe](#why-this-recipe) · [Quick Start](#deploy-in-5-minutes) · [Performance](#performance-at-a-glance) · [Workloads](#built-for-real-world-workloads) · [Quality Proof](#verified-quality--reliability) · [How It Works](#under-the-hood-why-this-recipe-is-so-fast) · [Deep Dive & Patches](#complete-technical-reference)
 
@@ -15,21 +15,21 @@
 
 Turn two desktop **NVIDIA DGX Sparks** (GB10 `sm_121a`, 121 GiB UMA each, dual-rail 200GbE ConnectX-7 RoCEv2) into a turnkey, OpenAI-compatible serving appliance for **Mistral 5 Nano** (`NemoChonk-Nano-95B-A7B`, 95B total / 7B active MoE) — running with **`reasoning_effort=max` by default**, full **1,048,576-token context**, and **Pixtral 30L vision**.
 
-Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) (`e51828e9`) and **28 surgical, A/B-verified CUDA and engine patches**, this recipe more than **doubles** single-user decode and prefill speeds over baseline serving while matching or **outscoring** the exact MXFP8 baseline on our 174-task, 7-domain quality suite.
+Built on [`totally-tim/chonkengine-dual-sparks`](https://github.com/totally-tim/chonkengine-dual-sparks) **Wave 3 (`c15083a`, Blood v0.0.24 Direct-WQE RDMA + 58 embedded `sm_121a` PTX cubins)**, [`svpg-labs/mistral5-nano-mtp-overlay`](https://huggingface.co/svpg-labs/mistral5-nano-mtp-overlay) (`mtp_overlay.safetensors` v3 + embedded 32K FR-Spec), DGX OS `7.6.0` (`7.0.0-1028-nvidia` / driver `580.196.11` / CUDA `13.0.88`), and our exact `B=5, 7` CUDA-graph bucket patch + DGX Spark UMA ops, this recipe delivers **up to `510 tok/s` at `B=8`**, **`9,734 tok/s` cold prefill**, **`174–192 tok/s` greedy / `142–149 tok/s` stochastic long-context decode up to `221K` tokens**, and **`172/174 (98.85%)`** verified accuracy on our 7-domain `--effort max` suite.
 
 ### Headline Results at a Glance
 
-| Metric (`reasoning_effort=max`, live HTTP streaming) | This Recipe (Default) | vs. Stock Upstream (`55b0a630`) | vs. Initial Baseline |
+| Metric (`reasoning_effort=max`, live HTTP streaming, `OpenUncensored`) | **Wave 3 + Blood + MTP v3 (Current)** | Prior 28-Patch (`e51828e9`) | vs. Stock Upstream (`55b0a630`) |
 |---|---:|---:|---:|
-| **Single-User Reasoning (`B=1`, stochastic `temp=1.0`)** | **`159.4 – 167.2 tok/s`** | **`+94.3%`** *(86.0)* | **`+135.2%`** *(71.1)* |
-| **Deterministic / Greedy (`B=1`, `temp=0.0`)** | **`189.7 – 190.2 tok/s`** | **`+91.0%`** *(99.6)* | **`+123.1%`** *(85.2)* |
-| **Code & JSON Edit / Refactor Bursts (`SAM k=15`)** | **`314.8 – 428.0 tok/s`** | *up to `428.0 tok/s`* | — |
-| **Team Concurrency (`B=4` / `B=8` / `B=16` / `B=32`)** | **`293.7` / `385.5` / `520.8` / `755.3 tok/s`** | **`+59.3%` (`B=4`) · `+98.4%` (`B=8`)** | **`+233.3%` (`B=4`)** |
-| **Cold Prompt Prefill (`35K` → `69K` → `138K` → `277K` tok)** | **`7,176` → `7,164` → `6,873` → `6,204 tok/s`** *(553K: `4,964`)* | **`+123.7%` @ 4K · `+60.8%` @ 256K** *(3,857)* | **`+147.3%` @ 4K** *(2,487)* |
-| **174-Task 7-Domain Eval (`--effort max`)** | **`156 – 160 / 174 (89.7–92.0%)`** | **Matches / `+2.3 pp` vs. MXFP8** *(30/30 det parity)* | `100%` STEM · Tools · JSON · LC · Vision |
+| **Single-User Reasoning (`B=1`, stochastic `temp=1.0`)** | **`174.5 – 176.2 tok/s`** *(code: `175.5`)* | `165.3 – 170.1 tok/s` | **`+104.9%`** *(86.0)* |
+| **Deterministic / Greedy (`B=1`, `temp=0.0`)** | **`202.4 – 220.7 tok/s`** *(math: `255.6`)* | `189.8 – 191.0 tok/s` | **`+121.6%`** *(99.6)* |
+| **Team Concurrency (`B=4` / `B=8`)** | **`339.8 – 343.9` / `501.1 – 510.4 tok/s`** | `293.7` / `387.8 tok/s` | **`+86.5%` (`B=4`) · `+162.8%` (`B=8`)** |
+| **Cold Prompt Prefill (`4K` → `32K` → `128K` → `221K` tok)** | **`8,709` → `9,734` → `9,523` → `9,023 tok/s`** | `6,000` → `7,180` → `6,874` → `6,331` | **`+223%` @ 4K · `+134%` @ 221K** |
+| **Long-Context Decode (`27.7K` / `55.3K` / `110.6K` / `221.2K` tok)** | **`179/146` · `192/149` · `181/148` · `174/142 tok/s`** *(greedy/stoch)* | `135/130` · `136/120` · `145/118` · `127/108` | **+25% to +42% vs 28-patch** |
+| **174-Task 7-Domain Eval (`--effort max`, `OpenUncensored`)** | **`172 / 174 (98.85%)`** *(50/50 Math · 28/30 Py · 100% STEM/Tools/JSON/LC/Vis)* | `159 / 174 (91.38%)` | **`15/15` E2E PASS** |
 
 > [!NOTE]
-> **Transparent context-length note:** Headline decode benchmarks above use short-to-medium prompts (single-sentence prompts for decode; `3.9K–69.2K` tokens for prefill). Thanks to NemoChonk's top-2048 sparse DSA attention and Patch `0022`'s `u8`-rank L2 indexer, long-context `B=1` decode stays fast far into the 1M window — measured live at **`145.6 / 143.9 tok/s`** (`27.7K`), **`132.4 / 116.8 tok/s`** (`55.3K`), **`132.3 / 118.3 tok/s`** (`110.6K`), and **`129.7 / 102.2 tok/s`** (`221.2K`, greedy / stochastic `effort=max`). All raw benchmark JSONs are published in [`benchmarks/`](benchmarks/).
+> **Upgrading from our earlier 28-patch `e51828e9` stack:** All 28 legacy patches (`c18141d` in git history) have been superseded by upstream `chonkengine-dual-sparks` Wave 3 (`c15083a`), which natively incorporates our earlier ideas (`NVFP4` MTP, shortlist, `LBF12`, `Sparse-W2` + V6 MoE decode, `MXFP4-S2`, `Block Verify`, `SAM`, `Q6`, `--default-reasoning-effort max`) and adds Blood v0.0.24 Direct-WQE RDMA + 58 embedded `sm_121a` PTX cubins, `Q5` GDP QKV + `MXFP6 E2M3` MMA, `Stream-K` + persistent L2-ring prefill GDP, dynamic `Tree-5..7` speculative verify, and `--mtp-overlay` support. We retain one surgical 2-line patch ([`patches/0001-exact-b5-b7-batch-buckets.patch`](patches/0001-exact-b5-b7-batch-buckets.patch)) for exact `B=5, 7` CUDA-graph batch buckets alongside our DGX Spark ops (`tune-host.sh`, `watchdog.sh`, page-cache eviction, `choom`, and `OpenUncensored` + `mtp_overlay.safetensors` v3 defaults). Raw Wave 3 benchmark JSONs are published in [`benchmarks/`](benchmarks/).
 
 ---
 
@@ -78,11 +78,11 @@ Configures MTU 9000 jumbo frames on both 200GbE rails, sets the `performance` CP
 # REPO=mistralai/NemoChonk-Nano-95B-A7B-Preview HF_TOKEN=hf_... ./download.sh
 ```
 
-### 3. Build, verify all 26 GPU superkernel tests, and sync binaries
+### 3. Build, verify `ctest` (CPU + GPU superkernels), and sync binaries
 ```bash
 ./build.sh
 ```
-Clones pinned `chonkengine-dual-sparks` (`e51828e9`), applies all 20 patches cleanly, compiles with exact IEEE FP32 CUDA flags and native Cortex-X925 host flags, runs CPU comm + Block Verification + **26 GPU superkernel tests**, and rsyncs the binaries to the worker Spark.
+Clones pinned `chonkengine-dual-sparks` Wave 3 (`c15083a`), applies [`patches/0001-exact-b5-b7-batch-buckets.patch`](patches/0001-exact-b5-b7-batch-buckets.patch), builds with Blood v0.0.24 Direct-WQE RDMA proxy + host accelerator (auto-detected if installed in `~/.blood/bin`, or clean C++ fallback with all 58 embedded `sm_121a` Blood PTX cubins), runs the full `ctest --preset spark-dev` verification suite, and rsyncs the binaries to the worker Spark.
 
 ### 4. Start the OpenAI-compatible server
 ```bash

@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 19:52:00 +0000
+Subject: [PATCH] Patch 0001: Exact B=5 and B=7 CUDA-graph batch buckets (0-KL, 0 B VRAM)
+
+Completes exact CUDA-graph batch coverage across B in {1..8, 12, 16, 24, 32}
+so B=5 and B=7 batches avoid padding waste into B=6 and B=8.
+---
+ src/model/batch_step_runner.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index b25dc01..7c9b8a1 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -409,7 +409,9 @@ int32_t BatchStepRunner::select_batch_bucket(int32_t actual_b) noexcept {
+     if (actual_b <= 2) return 2;
+     if (actual_b <= 3) return 3;
+     if (actual_b <= 4) return 4;
++    if (actual_b <= 5) return 5;
+     if (actual_b <= 6) return 6;
++    if (actual_b <= 7) return 7;
+     if (actual_b <= 8) return 8;
+     if (actual_b <= 12) return 12;
+     if (actual_b <= 16) return 16;
+-- 
+2.43.0
