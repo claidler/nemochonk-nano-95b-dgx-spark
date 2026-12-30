@@ -1,0 +1,66 @@
+diff --git a/src/text/suffix_automaton.h b/src/text/suffix_automaton.h
+index 138cb2e..614bea5 100644
+--- a/src/text/suffix_automaton.h
++++ b/src/text/suffix_automaton.h
+@@ -3,6 +3,7 @@
+ 
+ #include <algorithm>
+ #include <cstdint>
++#include <cstdlib>
+ #include <cstring>
+ #include <limits>
+ #include <memory>
+@@ -140,6 +141,16 @@ public:
+         return std::min(clamped_max, 15);
+     }
+ 
++    static inline bool is_blocked_draft_token(int32_t t) noexcept {
++        if (t < 0) return true;
++        static const bool block_img = []() {
++            const char* v = std::getenv("CHONKENGINE_SAM_BLOCK_IMG");
++            return !(v && v[0] == '0');
++        }();
++        // Tekken v15 image placeholders: [IMG]=10, [IMG_BREAK]=12, [IMG_END]=13.
++        return block_img && (t == 10 || t == 12 || t == 13);
++    }
++
+     // Propose up to `min(max_draft, adaptive_draft_len(match_len))` continuation tokens
+     // from the longest earlier suffix match of the live sequence tip.
+     SamDraft propose(int max_draft = 8, int min_match_len = 3) const {
+@@ -153,8 +164,8 @@ public:
+             const int32_t st_len = st.len();
+             if (st_len < min_match_len) break;
+             const int32_t prev_end = st.endpos;
+-            // Strictly exclude current tip (`n - 1`) and verify continuation exists & isn't a separator
+-            if (prev_end >= 0 && prev_end + 1 < n && history_[static_cast<size_t>(prev_end + 1)] >= 0) {
++            // Strictly exclude current tip (`n - 1`) and verify continuation exists & isn't a separator/image placeholder
++            if (prev_end >= 0 && prev_end + 1 < n && !is_blocked_draft_token(history_[static_cast<size_t>(prev_end + 1)])) {
+                 const int match_len = st_len;
+                 const int target = adaptive_draft_len(match_len, max_draft);
+                 const int avail = n - (prev_end + 1);
+@@ -162,7 +173,7 @@ public:
+                 int out_len = 0;
+                 for (int i = 0; i < take; ++i) {
+                     int32_t t = history_[static_cast<size_t>(prev_end + 1 + i)];
+-                    if (t < 0) break; // stop at document separator
++                    if (is_blocked_draft_token(t)) break; // stop at separator or image placeholder
+                     draft.tokens[out_len++] = t;
+                 }
+                 if (out_len > 0) {
+@@ -216,14 +227,14 @@ public:
+         while (v > 0 && mlen >= min_match_len) {
+             const State& st = states_[static_cast<size_t>(v)];
+             const int32_t end = st.endpos;
+-            if (end >= 0 && end + 1 < n && history_[static_cast<size_t>(end + 1)] >= 0) {
++            if (end >= 0 && end + 1 < n && !is_blocked_draft_token(history_[static_cast<size_t>(end + 1)])) {
+                 const int target = adaptive_draft_len(mlen, max_draft);
+                 const int avail = n - (end + 1);
+                 const int take = std::min(target, avail);
+                 int out_len = 0;
+                 for (int i = 0; i < take; ++i) {
+                     int32_t t = history_[static_cast<size_t>(end + 1 + i)];
+-                    if (t < 0) break;
++                    if (is_blocked_draft_token(t)) break;
+                     draft.tokens[out_len++] = t;
+                 }
+                 if (out_len > 0) {

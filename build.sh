@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Clone pinned upstream totally-tim/chonkengine-dual-sparks, apply lossless NVFP4 draft
-# lm_head + reasoning_effort alias patches, build with exact IEEE FP32 CUDA flags and
-# Cortex-X925 native host flags, run all 23 GPU superkernel tests, and sync to worker.
+# Clone pinned upstream totally-tim/chonkengine-dual-sparks, apply all 26 A/B-verified
+# patches, build with exact IEEE FP32 CUDA flags and Cortex-X925 native host flags,
+# run all 28 GPU superkernel tests, and sync to worker.
 set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"

@@ -1,0 +1,46 @@
+From 1ec90333b454ecf2b15466b0a84e8e35e72ba7dc Mon Sep 17 00:00:00 2001
+From: Chris Laidler <claidler@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 02:31:20 +0000
+Subject: [PATCH] Patch 0026: Exact B=5 and B=7 CUDA-graph batch buckets (+6.8%
+ B=5, +3.8% B=7, 0-KL)
+
+---
+ src/model/batch_step_runner.cpp | 15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/src/model/batch_step_runner.cpp b/src/model/batch_step_runner.cpp
+index a212125..b31efa7 100644
+--- a/src/model/batch_step_runner.cpp
++++ b/src/model/batch_step_runner.cpp
+@@ -162,19 +162,22 @@ BatchStepRunner::~BatchStepRunner() {
+ }
+ 
+ int32_t BatchStepRunner::select_batch_bucket(int32_t actual_b) noexcept {
+-    static const bool extra = []() {
++    static const int extra = []() {
+         const char* v = std::getenv("CHONKENGINE_EXTRA_B_BUCKETS");
+-        return !(v && v[0] == '0');
++        if (!v || !*v) return 2;
++        return std::atoi(v);
+     }();
+     if (actual_b <= 1) return 1;
+     if (actual_b <= 2) return 2;
+-    if (extra && actual_b <= 3) return 3;
++    if (extra >= 1 && actual_b <= 3) return 3;
+     if (actual_b <= 4) return 4;
+-    if (extra && actual_b <= 6) return 6;
++    if (extra >= 2 && actual_b <= 5) return 5;
++    if (extra >= 1 && actual_b <= 6) return 6;
++    if (extra >= 2 && actual_b <= 7) return 7;
+     if (actual_b <= 8) return 8;
+-    if (extra && actual_b <= 12) return 12;
++    if (extra >= 1 && actual_b <= 12) return 12;
+     if (actual_b <= 16) return 16;
+-    if (extra && actual_b <= 24) return 24;
++    if (extra >= 1 && actual_b <= 24) return 24;
+     return 32;
+ }
+ 
+-- 
+2.43.0
+

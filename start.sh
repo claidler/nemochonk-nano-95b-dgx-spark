@@ -32,7 +32,10 @@ DYN_POLICY="${CHONKENGINE_DYN_POLICY:-mbx}"
 DYN_GREEDY="${CHONKENGINE_DYN_GREEDY:-1}"
 BLOCK_VERIFY="${CHONKENGINE_BLOCK_VERIFY:-1}"
 AUTO_NOMTP_MIN_B="${CHONKENGINE_AUTO_NOMTP_MIN_B:-17}"
-EXTRA_B_BUCKETS="${CHONKENGINE_EXTRA_B_BUCKETS:-1}"
+EXTRA_B_BUCKETS="${CHONKENGINE_EXTRA_B_BUCKETS:-2}"
+MOE_PREFILL_W2COL="${CHONKENGINE_MOE_PREFILL_W2COL:-1}"
+MOE_SINGLE_W2="${CHONKENGINE_MOE_SINGLE_W2:-1}"
+MEMORY_FLOOR_GIB="${MEMORY_FLOOR_GIB:-3}"
 MTP_SHORTLIST="${CHONKENGINE_MTP_SHORTLIST:-65536}"
 MTP_SHORTLIST_FP8="${CHONKENGINE_MTP_SHORTLIST_FP8:-0}"
 LBF12="${CHONKENGINE_LBF12:-1}"
@@ -152,6 +155,10 @@ ENV_ARGS=(
   "CHONKENGINE_Q2_LM_HEAD_MARGIN=$Q2_LM_HEAD_MARGIN"
   "CHONKENGINE_MAIN_STREAM_PRIO=$MAIN_STREAM_PRIO"
   "CHONKENGINE_EXTRA_B_BUCKETS=$EXTRA_B_BUCKETS"
+  "CHONKENGINE_MOE_PREFILL_W2COL=$MOE_PREFILL_W2COL"
+  "CHONKENGINE_MOE_SINGLE_W2=$MOE_SINGLE_W2"
+  "CHONKENGINE_SAM_BLOCK_IMG=${CHONKENGINE_SAM_BLOCK_IMG:-1}"
+  "CHONKENGINE_SAM_COUNTER=${CHONKENGINE_SAM_COUNTER:-1}"
   "MALLOC_MMAP_THRESHOLD_=$MALLOC_MMAP_THRESHOLD_"
   "MALLOC_TRIM_THRESHOLD_=$MALLOC_TRIM_THRESHOLD_"
 )
@@ -196,13 +203,18 @@ TASKSET_PREFIX=()
 CHOOM_PREFIX=()
 command -v choom >/dev/null 2>&1 && CHOOM_PREFIX=(choom -n 900 --)
 
-echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT/b$SPARSE_W2_BATCH, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, q2=$Q2_LM_HEAD/bf16:$Q2_LM_HEAD_BF16/mma:$Q2_MMA/t$Q2_LM_HEAD_MAX_T, dsa_u8=${CHONKENGINE_DSA_U8:-1}, prio=$MAIN_STREAM_PRIO, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/$DYN_POLICY/g:$DYN_GREEDY, gid=$HEAD_GID/$WORKER_GID, chunk=$PREFILL_CHUNK, nomtp_b=$AUTO_NOMTP_MIN_B)..."
+echo "Starting rank 0 on $(hostname) (port $PORT, model=$MODEL_ID, default_effort=$DEFAULT_REASONING_EFFORT, nvfp4=draft:$NVFP4_DRAFT_HEAD/mtp:$NVFP4_MTP_LAYER/gdp:$NVFP4_GDP/sh:$NVFP4_SHARED, lbf12=$LBF12, sw2=$SPARSE_W2/$SPARSE_W2_MAX_CNT/b$SPARSE_W2_BATCH, w2col=$MOE_PREFILL_W2COL/single:$MOE_SINGLE_W2, q6=$Q6_LM_HEAD/$Q6_TRUNK/t$Q6_MAX_T, q2=$Q2_LM_HEAD/bf16:$Q2_LM_HEAD_BF16/mma:$Q2_MMA/t$Q2_LM_HEAD_MAX_T, dsa_u8=${CHONKENGINE_DSA_U8:-1}, prio=$MAIN_STREAM_PRIO, sl=$MTP_SHORTLIST/fp8:$MTP_SHORTLIST_FP8, spec=$SPEC/$MTP_DRAFTS, bv=$BLOCK_VERIFY, dyn=$AUTO_DYNAMIC_MTP/$DYN_POLICY/g:$DYN_GREEDY, gid=$HEAD_GID/$WORKER_GID, chunk=$PREFILL_CHUNK, bkt=$EXTRA_B_BUCKETS, nomtp_b=$AUTO_NOMTP_MIN_B, mem_floor=${MEMORY_FLOOR_GIB}G)..."
 nohup "${CHOOM_PREFIX[@]}" "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK0_ARGS[@]}" >"$LOG_DIR/rank0.log" 2>&1 </dev/null &
-echo $! > "$LOG_DIR/rank0.pid"
+RANK0_PID=$!
+echo "$RANK0_PID" > "$LOG_DIR/rank0.pid"
+if [ "$MEMORY_FLOOR_GIB" -gt 0 ] 2>/dev/null && [ -x "$DIR/watchdog.sh" ]; then
+  nohup "$DIR/watchdog.sh" "$RANK0_PID" "$MEMORY_FLOOR_GIB" "$LOG_DIR/memory_rank0.txt" >/dev/null 2>&1 </dev/null &
+  echo $! > "$LOG_DIR/watchdog0.pid"
+fi
 
 echo "Starting rank 1 on $WORKER_HOST..."
 printf -v Q_CMD '%q ' "${CHOOM_PREFIX[@]}" "${ENV_ARGS[@]}" "${TASKSET_PREFIX[@]}" "$BIN" "${RANK1_ARGS[@]}"
-ssh -n -o BatchMode=yes "$WORKER_HOST" "mkdir -p '$LOG_DIR' && (nohup $Q_CMD >'$LOG_DIR/rank1.log' 2>&1 </dev/null & echo \$! > '$LOG_DIR/rank1.pid') >/dev/null 2>&1"
+ssh -n -o BatchMode=yes "$WORKER_HOST" "mkdir -p '$LOG_DIR' && (nohup $Q_CMD >'$LOG_DIR/rank1.log' 2>&1 </dev/null & r1=\$!; echo \$r1 > '$LOG_DIR/rank1.pid'; if [ '$MEMORY_FLOOR_GIB' -gt 0 ] 2>/dev/null; then nohup bash -c 'pid=\$1; fg=\$2; st=\$3; fk=\$((fg*1024*1024)); tk=\$(awk \"/^MemTotal:/ {print \\\$2}\" /proc/meminfo); mk=\$tk; low=0; while kill -0 \"\$pid\" 2>/dev/null; do ak=\$(awk \"/^MemAvailable:/ {print \\\$2}\" /proc/meminfo); if [ -n \"\$ak\" ] && [ \"\$ak\" -lt \"\$mk\" ]; then mk=\$ak; awk -v t=\"\$tk\" -v m=\"\$mk\" \"BEGIN {printf \\\"peak used %.2f GiB, lowest available %.2f GiB\\n\\\", (t-m)/1048576, m/1048576}\" >\"\$st\"; fi; if [ -n \"\$ak\" ] && [ \"\$ak\" -lt \"\$fk\" ]; then low=\$((low+1)); else low=0; fi; if [ \"\$low\" -ge 2 ]; then echo \"\$(date \"+%Y-%m-%d %H:%M:%S\") WATCHDOG stopped pid \$pid: only \$((ak/1024)) MiB MemAvailable (< \${fg} GiB floor)\" >>\"\$st\"; kill -TERM \"\$pid\" 2>/dev/null || true; sleep 3; kill -KILL \"\$pid\" 2>/dev/null || true; exit 1; fi; sleep 1; done' _ \$r1 '$MEMORY_FLOOR_GIB' '$LOG_DIR/memory_rank1.txt' >/dev/null 2>&1 </dev/null & echo \$! > '$LOG_DIR/watchdog1.pid'; fi) >/dev/null 2>&1"
 
 echo "Waiting for http://127.0.0.1:$PORT/health ..."
 for i in $(seq 1 120); do
